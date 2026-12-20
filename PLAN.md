@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-20; 0.1.0 in progress |
+| **Status** | Approved 2026-12-20; 0.1.0 built, waiting for CI on all systems |
 | **Name** | Rhumb (a *rhumb line* is a course of constant compass bearing) |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0, starting at 0.1.0 |
@@ -159,7 +159,6 @@ in CI.
 | `image` | 0.25 | Decode imagery, terrain, photos; PNG export | MIT OR Apache-2.0 |
 | `geo` | 0.34 | Distance, simplification, clipping | MIT OR Apache-2.0 |
 | `rstar` | 0.14 | Spatial index for hit-testing and local search | MIT OR Apache-2.0 |
-| `mvt-reader` | 2.5 | Decode Mapbox Vector Tiles | MIT |
 | `pmtiles` | 0.28 | Read offline map archives | MIT OR Apache-2.0 |
 | `flate2` | 1.1 | Decompress gzip tiles | MIT OR Apache-2.0 |
 | `tokio` | 1.54 | Async runtime | MIT |
@@ -205,7 +204,8 @@ in CI.
 | `cargo-deny` | 0.22 | Licence and advisory checks | MIT OR Apache-2.0 |
 | `cargo-packager` | 0.11 | Windows and Linux installers | Apache-2.0 OR MIT |
 
-Bundled asset: Inter font, OFL-1.1. Written in-house: Plus Codes, polyline decoding and
+Bundled asset: Inter font, OFL-1.1. Written in-house: vector tile decoding (to save
+memory), Plus Codes, polyline decoding and
 the Photon, Valhalla and MOTIS clients, which are too small to justify a dependency.
 
 ## 7. Milestones

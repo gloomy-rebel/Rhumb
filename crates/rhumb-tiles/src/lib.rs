@@ -4,6 +4,7 @@ mod cache;
 mod decode;
 mod loader;
 mod source;
+mod wire;
 
 pub use cache::{Cache, Cached};
 pub use decode::{Feature, Geometry, Layer, Point, VectorTile};

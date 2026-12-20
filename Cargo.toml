@@ -6,7 +6,7 @@ default-members = ["crates/rhumb-app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "MIT"
 authors = ["Gloomy Rebel <gloomy.rebel@protonmail.com>"]
 publish = false
@@ -23,13 +23,11 @@ cosmic-text = "0.15"
 directories = "6.0"
 etagere = "0.3"
 flate2 = "1.1"
-geo = "0.34"
 glam = "0.34"
 iced = { version = "0.14", features = ["advanced", "svg", "tokio", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 lru = "0.19"
 lyon = "1.0"
-mvt-reader = "2.5"
 open = "5.4"
 proptest = "1.12"
 reqwest = "0.13"

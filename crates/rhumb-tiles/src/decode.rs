@@ -1,9 +1,9 @@
 use crate::Error;
+use crate::wire::{Message, Wire, zigzag};
 use flate2::read::GzDecoder;
-use mvt_reader::feature::Value;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
 
 /// The most a single tile may expand to, to guard against hostile responses.
 const MAX_TILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -26,7 +26,23 @@ pub struct Layer {
 #[derive(Debug, Clone)]
 pub struct Feature {
     pub geometry: Geometry,
-    properties: HashMap<String, Value>,
+    /// Pairs of positions in the table's keys and values.
+    tags: Vec<[u32; 2]>,
+    table: Arc<Table>,
+}
+
+/// The property names and values of a layer. Its features share them, because tiles repeat
+/// the same few values and carry every name in dozens of languages.
+#[derive(Debug, Default)]
+struct Table {
+    keys: Vec<Box<str>>,
+    values: Vec<Value>,
+}
+
+#[derive(Debug)]
+enum Value {
+    Text(Box<str>),
+    Number(f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,32 +59,14 @@ impl VectorTile {
         if data.is_empty() {
             return Ok(Self::default());
         }
-        let data = unpack(data)?.into_owned();
-        let unreadable = |error: mvt_reader::error::ParserError| Error::Decode(error.to_string());
-        let reader = mvt_reader::Reader::new(data).map_err(unreadable)?;
-        let layers = reader
-            .get_layer_metadata()
-            .map_err(unreadable)?
-            .into_iter()
-            .map(|meta| {
-                let scale = 1.0 / meta.extent.max(1) as f32;
-                let features = reader
-                    .get_features(meta.layer_index)
-                    .map_err(unreadable)?
-                    .into_iter()
-                    .filter_map(|feature| {
-                        Some(Feature {
-                            geometry: convert(feature.geometry, scale)?,
-                            properties: feature.properties.unwrap_or_default(),
-                        })
-                    })
-                    .collect();
-                Ok(Layer {
-                    name: meta.name,
-                    features,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+        let data = unpack(data)?;
+        let mut tile = Message(&data);
+        let mut layers = Vec::new();
+        while let Some(field) = tile.field()? {
+            if let (3, Wire::Bytes(layer)) = field {
+                layers.push(decode_layer(layer)?);
+            }
+        }
         Ok(Self { layers })
     }
 
@@ -94,31 +92,37 @@ pub(crate) fn unpack(data: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
 
 impl Feature {
     pub fn new<'a>(geometry: Geometry, text: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let (keys, values): (Vec<_>, Vec<_>) = text
+            .into_iter()
+            .map(|(key, value)| (key.into(), Value::Text(value.into())))
+            .unzip();
         Self {
             geometry,
-            properties: text
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), Value::String(value.to_owned())))
-                .collect(),
+            tags: (0..keys.len() as u32).map(|at| [at, at]).collect(),
+            table: Arc::new(Table { keys, values }),
         }
+    }
+
+    fn value(&self, key: &str) -> Option<&Value> {
+        let [_, value] = self.tags.iter().find(|[name, _]| {
+            let name = self.table.keys.get(*name as usize);
+            name.is_some_and(|name| **name == *key)
+        })?;
+        self.table.values.get(*value as usize)
     }
 
     /// A text property, or an empty string.
     pub fn text(&self, key: &str) -> &str {
-        match self.properties.get(key) {
-            Some(Value::String(text)) => text,
+        match self.value(key) {
+            Some(Value::Text(text)) => text,
             _ => "",
         }
     }
 
     pub fn number(&self, key: &str) -> Option<f64> {
-        match *self.properties.get(key)? {
-            Value::Float(value) => Some(f64::from(value)),
-            Value::Double(value) => Some(value),
-            Value::Int(value) | Value::SInt(value) => Some(value as f64),
-            Value::UInt(value) => Some(value as f64),
-            Value::Bool(value) => Some(f64::from(u8::from(value))),
-            Value::String(_) | Value::Null => None,
+        match *self.value(key)? {
+            Value::Number(number) => Some(number),
+            Value::Text(_) => None,
         }
     }
 
@@ -128,31 +132,125 @@ impl Feature {
     }
 }
 
-fn convert(geometry: geo::Geometry<f32>, scale: f32) -> Option<Geometry> {
-    use geo::Geometry as G;
-    let line = |line: geo::LineString<f32>| -> Vec<Point> {
-        line.0.iter().map(|c| [c.x * scale, c.y * scale]).collect()
-    };
-    let rings = |polygon: geo::Polygon<f32>| {
-        let (outer, inner) = polygon.into_inner();
-        std::iter::once(outer).chain(inner)
-    };
-    Some(match geometry {
-        G::Point(point) => Geometry::Points(vec![[point.x() * scale, point.y() * scale]]),
-        G::MultiPoint(points) => Geometry::Points(
-            points
-                .iter()
-                .map(|point| [point.x() * scale, point.y() * scale])
-                .collect(),
-        ),
-        G::LineString(string) => Geometry::Lines(vec![line(string)]),
-        G::MultiLineString(strings) => Geometry::Lines(strings.0.into_iter().map(line).collect()),
-        G::Polygon(polygon) => Geometry::Rings(rings(polygon).map(line).collect()),
-        G::MultiPolygon(polygons) => {
-            Geometry::Rings(polygons.0.into_iter().flat_map(rings).map(line).collect())
+fn text(bytes: &[u8]) -> Box<str> {
+    String::from_utf8_lossy(bytes).into()
+}
+
+fn decode_layer(data: &[u8]) -> Result<Layer, Error> {
+    let mut name = String::new();
+    let mut extent = 4096;
+    let mut table = Table::default();
+    let mut features = Vec::new();
+    let mut layer = Message(data);
+    while let Some(field) = layer.field()? {
+        match field {
+            (1, Wire::Bytes(bytes)) => name = text(bytes).into(),
+            (2, Wire::Bytes(feature)) => features.push(feature),
+            (3, Wire::Bytes(key)) => table.keys.push(text(key)),
+            (4, Wire::Bytes(value)) => table.values.push(decode_value(value)?),
+            (5, Wire::Varint(value)) => extent = value.max(1),
+            _ => {}
         }
-        _ => return None,
-    })
+    }
+    // Features come first, but need the table and the extent.
+    let table = Arc::new(table);
+    let scale = 1.0 / extent as f32;
+    let features = features
+        .into_iter()
+        .filter_map(|feature| decode_feature(feature, scale, &table).transpose())
+        .collect::<Result<_, _>>()?;
+    Ok(Layer { name, features })
+}
+
+fn decode_value(data: &[u8]) -> Result<Value, Error> {
+    let mut value = Value::Text("".into());
+    let mut message = Message(data);
+    while let Some(field) = message.field()? {
+        value = match field {
+            (1, Wire::Bytes(bytes)) => Value::Text(text(bytes)),
+            (2, Wire::Fixed32(bytes)) => Value::Number(f32::from_le_bytes(bytes).into()),
+            (3, Wire::Fixed64(bytes)) => Value::Number(f64::from_le_bytes(bytes)),
+            (4, Wire::Varint(number)) => Value::Number(number as i64 as f64),
+            (5 | 7, Wire::Varint(number)) => Value::Number(number as f64),
+            (6, Wire::Varint(number)) => Value::Number(zigzag(number) as f64),
+            _ => value,
+        };
+    }
+    Ok(value)
+}
+
+/// Returns `None` for features of an unknown type or without a shape.
+fn decode_feature(data: &[u8], scale: f32, table: &Arc<Table>) -> Result<Option<Feature>, Error> {
+    let mut tags = Vec::new();
+    let mut kind = 0;
+    let mut shape: &[u8] = &[];
+    let mut message = Message(data);
+    while let Some(field) = message.field()? {
+        match field {
+            (2, Wire::Bytes(pairs)) => {
+                let mut pairs = Message(pairs);
+                while let (Some(key), Some(value)) = (pairs.varint()?, pairs.varint()?) {
+                    tags.push([key, value].map(|at| u32::try_from(at).unwrap_or(u32::MAX)));
+                }
+            }
+            (3, Wire::Varint(value)) => kind = value,
+            (4, Wire::Bytes(commands)) => shape = commands,
+            _ => {}
+        }
+    }
+    let mut parts = decode_shape(shape, scale)?;
+    let geometry = match kind {
+        1 => Geometry::Points(parts.concat()),
+        2 => {
+            parts.retain(|line| line.len() >= 2);
+            Geometry::Lines(parts)
+        }
+        3 => Geometry::Rings(parts),
+        _ => return Ok(None),
+    };
+    let empty = match &geometry {
+        Geometry::Points(points) => points.is_empty(),
+        Geometry::Lines(parts) | Geometry::Rings(parts) => parts.is_empty(),
+    };
+    Ok((!empty).then(|| Feature {
+        geometry,
+        tags,
+        table: Arc::clone(table),
+    }))
+}
+
+/// Follows the drawing commands of a feature. Every "move" starts a new part, and closed
+/// parts end where they began.
+fn decode_shape(commands: &[u8], scale: f32) -> Result<Vec<Vec<Point>>, Error> {
+    const MOVE: u64 = 1;
+    const LINE: u64 = 2;
+    const CLOSE: u64 = 7;
+
+    let mut commands = Message(commands);
+    let mut parts: Vec<Vec<Point>> = Vec::new();
+    let (mut x, mut y) = (0_i64, 0_i64);
+    while let Some(command) = commands.varint()? {
+        match command & 7 {
+            action @ (MOVE | LINE) => {
+                for _ in 0..command >> 3 {
+                    x = x.wrapping_add(commands.signed()?);
+                    y = y.wrapping_add(commands.signed()?);
+                    let point = [x as f32 * scale, y as f32 * scale];
+                    match parts.last_mut() {
+                        Some(part) if action == LINE => part.push(point),
+                        _ => parts.push(vec![point]),
+                    }
+                }
+            }
+            CLOSE => {
+                if let Some(part) = parts.last_mut() {
+                    part.extend(part.first().copied());
+                }
+            }
+            _ => return Err(Error::Decode("unknown drawing command".to_owned())),
+        }
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -194,6 +292,42 @@ mod tests {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(&tile()).unwrap();
         check(&VectorTile::decode(&encoder.finish().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn follows_drawing_commands() {
+        // A square with a hole: move, three lines, close, and the same again.
+        let square = |start: u8| [0x09, start, start, 0x1a, 4, 0, 0, 4, 3, 0, 0x0f];
+        let rings = decode_shape(&[square(0), square(2)].concat(), 1.0).unwrap();
+        assert_eq!(
+            rings[0],
+            [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]]
+        );
+        // Positions carry on from the last point that was drawn.
+        assert_eq!(rings[1][0], [1.0, 3.0]);
+        assert_eq!(rings.len(), 2);
+
+        // Two points in a single move.
+        let points = decode_shape(&[0x11, 2, 2, 2, 2], 0.5).unwrap().concat();
+        assert_eq!(points, [[0.5, 0.5], [1.0, 1.0]]);
+
+        // More points promised than there are.
+        assert!(decode_shape(&[0xfa, 0xff, 0xff, 0x7f, 0, 0], 1.0).is_err());
+    }
+
+    #[test]
+    fn reads_every_type_of_number() {
+        let number = |data: &[u8]| match decode_value(data).unwrap() {
+            Value::Number(number) => number,
+            Value::Text(text) => panic!("{text} is not a number"),
+        };
+        assert_eq!(number(&[0x15, 0, 0, 0xc0, 0x3f]), 1.5);
+        assert_eq!(number(&[0x19, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f]), 1.5);
+        let minus_one = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert_eq!(number(&[&[0x20], &minus_one[..]].concat()), -1.0);
+        assert_eq!(number(&[0x28, 7]), 7.0);
+        assert_eq!(number(&[0x30, 3]), -2.0);
+        assert_eq!(number(&[0x38, 1]), 1.0);
     }
 
     #[test]
