@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-6a4bc4" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-6a4bc4" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -29,8 +29,10 @@ Rhumb draws, it is simply a straight line.
   frosted glass.
 - **Smooth.** Rhumb has its own renderer. Streets, names and icons stay sharp at every
   zoom level and angle.
-- **Private.** No account and no tracking. Rhumb only contacts the map service, and you
-  can choose a different one.
+- **Finds places.** Search by name, address, coordinates or Plus Code, or click the map.
+  Cards show opening hours, contact details and a summary from Wikipedia.
+- **Private.** No account and no tracking. Searches are only sent when you press Enter, and
+  every service can be replaced or turned off. See [Privacy](#privacy).
 - **The same everywhere.** One design on Windows, Linux and macOS.
 - **Remembers where you have been.** Places you have looked at are kept on disk and open
   without a connection.
@@ -40,15 +42,19 @@ Rhumb draws, it is simply a straight line.
   <img src="docs/images/quiet.jpg" width="425" alt="Tokyo in the Quiet style">
 </p>
 
+<p align="center">
+  <img src="docs/images/search.jpg" width="860" alt="Search results in Berlin">
+</p>
+
 ## Status
 
-Rhumb is young. Version 0.1 is a map to explore. Search, directions and saved places are
-next:
+Rhumb is young. Version 0.2 is a map to explore and search. Directions and saved places
+are next:
 
 | Version | Brings |
 |---|---|
-| **0.1** | The map, three styles, tiles kept on disk |
-| 0.2 | Search and place cards |
+| 0.1 | The map, three styles, tiles kept on disk |
+| **0.2** | Search, place cards, pins and sharing |
 | 0.3 | Directions for driving, walking and cycling |
 | 0.4 | Public transport |
 | 0.5 | Favourites and collections |
@@ -77,6 +83,9 @@ cargo run --release
 
 | Action | Mouse | Keyboard |
 |---|---|---|
+| Search | Click the search bar | `Ctrl` `K` (`⌘` `K` on macOS) or `/` |
+| Open a place | Click its name or icon | `↑` and `↓`, then `Enter` |
+| Drop a pin | Right-click | |
 | Move | Drag | Arrow keys |
 | Zoom | Scroll or double-click | `+` and `-` |
 | Turn | Drag with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `←` or `→` |
@@ -96,11 +105,37 @@ Rhumb keeps its settings in `settings.toml`:
 ```toml
 style = "automatic"     # or "daylight", "midnight", "quiet"
 reduce_motion = false   # true turns animations off
+keep_recent = true      # false stops remembering places you open
+search_while_typing = false
+
 map_service = "https://tiles.openfreemap.org/planet"
+search_service = "https://photon.komoot.io"
+details_service = "https://overpass-api.de/api/interpreter"
+wikipedia = "https://{language}.wikipedia.org"
 ```
 
 `map_service` accepts the TileJSON address of any service that offers vector tiles in the
 [OpenMapTiles schema](https://openmaptiles.org/schema/), including your own.
+`search_service` is a [Photon](https://github.com/komoot/photon) server and
+`details_service` an [Overpass](https://wiki.openstreetmap.org/wiki/Overpass_API) server.
+An empty address (`""`) turns a service off.
+
+Only turn on `search_while_typing` with a Photon server of your own, because it sends many
+more requests.
+
+## Privacy
+
+Rhumb has no server of its own. These services receive a request when they are needed:
+
+| Service | When | What it is sent |
+|---|---|---|
+| OpenFreeMap | The map moves to a new area | The tiles in view |
+| Photon | You search, click a place, drop a pin or enter coordinates | The text and the area, or the position |
+| Overpass | You open a place | Its number in OpenStreetMap |
+| Wikipedia, Wikidata and Wikimedia Commons | You open a place other than an address | Its name, or its number in Wikidata |
+
+Places you open are remembered on your computer only. *Clear* in the search list removes
+them.
 
 ## How it is built
 
@@ -109,6 +144,8 @@ map_service = "https://tiles.openfreemap.org/planet"
 | [`rhumb-geo`](crates/rhumb-geo) | Projections, camera, movement and tile maths |
 | [`rhumb-tiles`](crates/rhumb-tiles) | Downloads, keeps and decodes vector tiles |
 | [`rhumb-render`](crates/rhumb-render) | Turns tiles into triangles and labels, and draws them with `wgpu` |
+| [`rhumb-services`](crates/rhumb-services) | Search, place details, opening hours and articles |
+| [`rhumb-store`](crates/rhumb-store) | Remembers places on disk |
 | [`rhumb-ui`](crates/rhumb-ui) | Colours, glass panels and controls for `iced` |
 | [`rhumb-app`](crates/rhumb-app) | The app itself |
 
@@ -134,6 +171,11 @@ follow [Semantic Versioning](https://semver.org). Changes are listed in the
   available under the Open Database Licence
 - Tiles by [OpenFreeMap](https://openfreemap.org), in the schema of
   [OpenMapTiles](https://www.openmaptiles.org)
+- Search by [Photon](https://photon.komoot.io), made by komoot
+- Place details from the [Overpass API](https://overpass-api.de)
+- Summaries and photos from [Wikipedia](https://www.wikipedia.org) and
+  [Wikimedia Commons](https://commons.wikimedia.org), under the licences linked on each card
+- Time zone borders from OpenStreetMap, under the Open Database Licence
 - [Inter](https://rsms.me/inter/) by The Inter Project Authors, under the
   [SIL Open Font Licence](assets/fonts/Inter-LICENSE.txt)
 

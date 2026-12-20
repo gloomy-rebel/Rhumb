@@ -4,6 +4,19 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Search for places and addresses, with suggestions from the map and recent places.
+- Coordinates, `geo:` addresses, OpenStreetMap links and Plus Codes can be typed in.
+- Place cards with the address, opening hours, website, phone number, and a summary and
+  photo from Wikipedia.
+- Places on the map can be clicked, and a right-click drops a pin.
+- Links, `geo:` addresses, coordinates and Plus Codes can be copied to share a place.
+- The map flies to places and keeps them clear of the panel.
+- Settings to replace or turn off each online service, and to not remember places.
+
 ## [0.1.0] - Unreleased
 
 ### Added
