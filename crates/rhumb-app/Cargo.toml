@@ -1,0 +1,28 @@
+[package]
+name = "rhumb-app"
+description = "A fast, private, modern maps app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rhumb-geo.workspace = true
+rhumb-render.workspace = true
+rhumb-tiles.workspace = true
+rhumb-ui.workspace = true
+anyhow.workspace = true
+directories.workspace = true
+iced.workspace = true
+open.workspace = true
+serde.workspace = true
+sys-locale.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
