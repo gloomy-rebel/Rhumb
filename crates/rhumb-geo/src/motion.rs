@@ -19,15 +19,20 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// Creates a camera at rest. With `reduced` set, later changes happen at once.
+    pub fn new(reduced: bool) -> Self {
+        Self {
+            reduced,
+            ..Self::default()
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.zoom.is_some() || self.bearing.is_some() || self.velocity != DVec2::ZERO
     }
 
     pub fn stop(&mut self) {
-        *self = Self {
-            reduced: self.reduced,
-            ..Self::default()
-        };
+        *self = Self::new(self.reduced);
     }
 
     /// Zooms by `delta` levels around a point on the screen. Repeated calls add up.
@@ -158,10 +163,7 @@ mod tests {
     #[test]
     fn reduced_motion_jumps() {
         let mut camera = Camera::new(LonLat::new(0.0, 0.0), 5.0);
-        let mut motion = Motion {
-            reduced: true,
-            ..Motion::default()
-        };
+        let mut motion = Motion::new(true);
         motion.zoom_by(&camera, 2.0, VIEW.centre());
         motion.step(&mut camera, VIEW, 1.0 / 60.0);
         assert!((camera.zoom - 7.0).abs() < 1e-9);
