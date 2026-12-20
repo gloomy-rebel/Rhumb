@@ -4,15 +4,21 @@
 //! whole world is the unit square, with `x` growing east and `y` growing south.
 
 mod camera;
+mod flight;
 mod motion;
+mod plus_code;
+mod position;
 mod tile;
 mod units;
 
 pub use camera::{Camera, MAX_ZOOM, Viewport};
 pub use motion::Motion;
+pub use plus_code::{parse_plus_code, plus_code};
+pub use position::parse_position;
 pub use tile::{TileId, UnwrappedTile};
 pub use units::{ScaleBar, Units, scale_bar};
 
+use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
 /// The latitude at which Web Mercator becomes square.
@@ -22,7 +28,7 @@ pub const MAX_LATITUDE: f64 = 85.051_128_779_806_6;
 pub const EQUATOR_METRES: f64 = 40_075_016.685_578_5;
 
 /// A geographic position in degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LonLat {
     pub lon: f64,
     pub lat: f64,

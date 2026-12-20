@@ -73,6 +73,25 @@ impl Camera {
         self.centre.y -= delta.y;
     }
 
+    /// The zoom level at which an area just fits into `width` by `height` pixels.
+    pub fn zoom_to_fit(corner: World, opposite: World, width: f64, height: f64) -> f64 {
+        let fit = |size: f64, room: f64| (room.max(1.0) / size.abs().max(1e-9) / TILE_SIZE).log2();
+        let across = fit(opposite.x - corner.x, width);
+        let down = fit(opposite.y - corner.y, height);
+        across.min(down).clamp(0.0, MAX_ZOOM)
+    }
+
+    /// The centre that shows `world` at a point on the screen when zoomed to `zoom`.
+    pub fn centre_for(&self, world: World, zoom: f64, at: DVec2, viewport: Viewport) -> World {
+        let mut camera = Self {
+            centre: world,
+            zoom,
+            ..*self
+        };
+        camera.pan(at - viewport.centre());
+        camera.centre
+    }
+
     /// Changes the zoom level, keeping the place under `anchor` where it is.
     pub fn zoom_around(&mut self, zoom: f64, anchor: DVec2, viewport: Viewport) {
         self.change_around(anchor, viewport, |camera| {
