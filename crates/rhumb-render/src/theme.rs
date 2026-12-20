@@ -102,6 +102,11 @@ pub struct Colors {
     pub poi_service: Color,
     pub poi_icon: Color,
     pub pin: Color,
+    pub route: Color,
+    pub route_casing: Color,
+    /// Routes that were not chosen.
+    pub other_route: Color,
+    pub other_route_casing: Color,
     pub panel: Color,
     pub panel_edge: Color,
 }

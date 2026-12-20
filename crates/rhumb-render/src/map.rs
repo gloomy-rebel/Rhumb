@@ -4,6 +4,7 @@ use crate::atlas::SharedAtlas;
 use crate::label::{self, Label, LabelKind, Placement};
 use crate::mesh::TileMesh;
 use crate::placement::{Instance, PlacedPin, Placer, Scene, Target};
+use crate::route::{RouteLine, RoutePainter, RouteVertex};
 use crate::style::{Kind, Paint, paints};
 use crate::text::Typesetter;
 use crate::theme::Theme;
@@ -65,6 +66,8 @@ pub enum Hit {
     /// The pin with this number.
     Pin(usize),
     Place(MapPlace),
+    /// The route with this number.
+    Route(usize),
 }
 
 impl MapPlace {
@@ -88,6 +91,8 @@ pub struct Map {
     typesetter: Typesetter,
     placer: Placer,
     pins: Vec<Pin>,
+    routes: Vec<RouteLine>,
+    route_painter: RoutePainter,
 }
 
 /// Everything needed to draw the map once.
@@ -96,6 +101,7 @@ pub struct Frame {
     pub(crate) theme: Arc<Theme>,
     pub(crate) paints: Vec<(Kind, Paint)>,
     pub(crate) tiles: Vec<DrawnTile>,
+    pub(crate) routes: Vec<RouteVertex>,
     pub(crate) instances: Vec<Instance>,
     pub(crate) atlas: SharedAtlas,
 }
@@ -174,6 +180,8 @@ impl Map {
             atlas,
             placer: Placer::default(),
             pins: Vec::new(),
+            routes: Vec::new(),
+            route_painter: RoutePainter::default(),
         }
     }
 
@@ -190,11 +198,20 @@ impl Map {
         self.pins = pins;
     }
 
+    /// Replaces all routes.
+    pub fn set_routes(&mut self, routes: Vec<RouteLine>) {
+        self.routes = routes;
+    }
+
     /// What was drawn at a point on the screen.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        match self.placer.target_at(Vec2::new(x, y))? {
-            Target::Pin(index) => Some(Hit::Pin(*index)),
-            Target::Label { text, kind, at } => MapPlace::new(text, *kind, *at).map(Hit::Place),
+        let at = Vec2::new(x, y);
+        match self.placer.target_at(at) {
+            Some(Target::Pin(index)) => Some(Hit::Pin(*index)),
+            Some(Target::Label { text, kind, at }) => {
+                MapPlace::new(text, *kind, *at).map(Hit::Place)
+            }
+            None => self.route_painter.hit(at).map(Hit::Route),
         }
     }
 
@@ -333,10 +350,14 @@ impl Map {
             seconds,
         };
         let (instances, animating) = self.placer.place(&scene, &mut self.typesetter);
+        let routes = self
+            .route_painter
+            .draw(&self.routes, camera, viewport, &self.theme);
         let frame = Frame {
             theme: Arc::clone(&self.theme),
             paints: paints(&self.theme, zoom),
             tiles,
+            routes,
             instances,
             atlas: self.atlas.clone(),
         };

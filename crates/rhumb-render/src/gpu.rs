@@ -4,6 +4,7 @@ use crate::atlas::ATLAS_SIZE;
 use crate::map::Frame;
 use crate::mesh::{TileMesh, Vertex};
 use crate::placement::Instance;
+use crate::route::RouteVertex;
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -112,6 +113,10 @@ pub struct Renderer {
     map_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<u64, GpuMesh>,
     commands: Vec<DrawCommand>,
+
+    route_pipeline: wgpu::RenderPipeline,
+    routes: Growing,
+    route_vertices: u32,
 
     atlas: wgpu::Texture,
     atlas_group: wgpu::BindGroup,
@@ -308,6 +313,23 @@ impl Renderer {
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             },
         );
+        let route_pipeline = pipeline(
+            device,
+            &PipelineOptions {
+                shader: wgpu::include_wgsl!("shaders/route.wgsl"),
+                fragment: "fragment",
+                layouts: &[&globals_layout],
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: size_of::<RouteVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4],
+                }],
+                strip: false,
+                samples: SAMPLES,
+                format: SCENE_FORMAT,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            },
+        );
         let glyph_pipeline = pipeline(
             device,
             &PipelineOptions {
@@ -366,6 +388,9 @@ impl Renderer {
             map_pipeline,
             meshes: HashMap::new(),
             commands: Vec::new(),
+            route_pipeline,
+            routes: Growing::new(device, wgpu::BufferUsages::VERTEX),
+            route_vertices: 0,
             atlas,
             atlas_group,
             atlas_generation: 0,
@@ -402,6 +427,9 @@ impl Renderer {
         self.prepare_globals(queue, frame, area);
         self.prepare_tiles(device, queue, frame);
         self.prepare_atlas(queue, frame);
+        self.route_vertices = frame.routes.len() as u32;
+        self.routes
+            .write(device, queue, bytemuck::cast_slice(&frame.routes));
         self.instance_count = frame.instances.len() as u32;
         self.instances
             .write(device, queue, bytemuck::cast_slice(&frame.instances));
@@ -576,6 +604,11 @@ impl Renderer {
                     bound = Some(command.place);
                 }
                 pass.draw_indexed(command.indices.clone(), 0, command.paint..command.paint + 1);
+            }
+            if self.route_vertices > 0 {
+                pass.set_pipeline(&self.route_pipeline);
+                pass.set_vertex_buffer(0, self.routes.buffer.slice(..));
+                pass.draw(0..self.route_vertices, 0..1);
             }
             if self.instance_count > 0 {
                 pass.set_pipeline(&self.glyph_pipeline);
