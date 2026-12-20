@@ -4,13 +4,14 @@ use crate::atlas::{ATLAS_SIZE, Slot};
 use crate::label::{Label, LabelKind, Look, Placement};
 use crate::map::DrawnTile;
 use crate::style::ramp;
-use crate::text::{RASTER_SIZE, ShapedText, Typesetter};
+use crate::text::{RASTER_SIZE, ShapedText, TextStyle, Typesetter};
 use crate::theme::{Color, Theme};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
-use rhumb_geo::Viewport;
+use rhumb_geo::{Viewport, World};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 /// Seconds a label takes to appear or disappear.
 const FADE: f32 = 0.18;
@@ -21,6 +22,10 @@ const MAX_CANDIDATES: usize = 1800;
 /// How far outside the view labels are still placed, to keep them steady while panning.
 const MARGIN: f32 = 120.0;
 const HALO: f32 = 1.5;
+/// Height of the pin that marks the chosen place.
+const PIN_HEIGHT: f32 = 40.0;
+/// Width of the dots that mark other places.
+const DOT: f32 = 17.0;
 
 /// A rotated rectangle that shows a letter, an icon or a plain rounded box.
 #[repr(C)]
@@ -44,6 +49,27 @@ pub(crate) struct Instance {
 pub(crate) struct Placer {
     fades: HashMap<u64, Fade>,
     grid: Grid,
+    targets: Vec<(Rect, Target)>,
+}
+
+/// Something on the screen that can be clicked.
+#[derive(Debug, Clone)]
+pub(crate) enum Target {
+    /// The pin with this number.
+    Pin(usize),
+    Label {
+        text: Arc<str>,
+        kind: LabelKind,
+        at: World,
+    },
+}
+
+/// A pin and where its tip is on the screen.
+pub(crate) struct PlacedPin {
+    pub index: usize,
+    pub tip: Vec2,
+    pub label: Option<Arc<str>>,
+    pub selected: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +82,7 @@ struct Fade {
 /// What the placer needs to know about the current frame.
 pub(crate) struct Scene<'a> {
     pub tiles: &'a [DrawnTile],
+    pub pins: &'a [PlacedPin],
     pub viewport: Viewport,
     pub zoom: f32,
     pub theme: &'a Theme,
@@ -74,6 +101,7 @@ struct Candidate<'a> {
 struct Spot {
     key: u64,
     at: Vec2,
+    world: World,
     boxes: Vec<Rect>,
     letters: Letters,
 }
@@ -92,6 +120,8 @@ impl Placer {
         candidates.truncate(MAX_CANDIDATES);
 
         self.grid.reset(scene.viewport);
+        self.targets.clear();
+        let pins = self.place_pins(scene, type_);
         let mut placed_names: HashMap<(&str, bool), Vec<Vec2>> = HashMap::new();
         let mut budget = if scene.seconds.is_finite() {
             NEW_PER_FRAME
@@ -134,6 +164,21 @@ impl Placer {
                 if name_fits {
                     rest.iter().for_each(|part| self.grid.add(*part));
                 }
+                if fits && label.kind.describe().is_some() {
+                    let parts = if name_fits {
+                        &spot.boxes[..]
+                    } else {
+                        &spot.boxes[..1]
+                    };
+                    for part in parts {
+                        let target = Target::Label {
+                            text: Arc::clone(&label.text),
+                            kind: label.kind,
+                            at: spot.world,
+                        };
+                        self.targets.push((*part, target));
+                    }
+                }
                 let opacity = self.fade(spot.key, fits, scene.seconds);
                 let name_opacity = if rest.is_empty() {
                     opacity
@@ -154,12 +199,89 @@ impl Placer {
             }
         }
 
+        instances.extend(pins);
         self.fades.retain(|_, fade| std::mem::take(&mut fade.seen));
         let fading = self.fades.values().any(|fade| {
             let goal = if fade.shown { 1.0 } else { 0.0 };
             fade.opacity != goal
         });
         (instances, unfinished || fading)
+    }
+
+    /// What can be clicked at a point on the screen.
+    pub fn target_at(&self, at: Vec2) -> Option<&Target> {
+        let (_, target) = self.targets.iter().find(|(area, _)| area.contains(at))?;
+        Some(target)
+    }
+
+    /// Reserves space for the pins and returns what to draw on top of everything else.
+    fn place_pins(&mut self, scene: &Scene, type_: &mut Typesetter) -> Vec<Instance> {
+        let c = &scene.theme.colors;
+        let mut out = Vec::new();
+        // The chosen pin is drawn last, but is the first to be clicked.
+        for pin in scene.pins.iter().filter(|pin| !pin.selected) {
+            let size = Vec2::splat(DOT);
+            let area = Rect::around(pin.tip, size + Vec2::splat(4.0));
+            self.grid.add(area);
+            self.targets.push((area, Target::Pin(pin.index)));
+            let [fill, border] = [c.pin, c.poi_icon].map(|color| color.with_alpha(1.0));
+            out.push(Instance::pill(pin.tip, size, fill, border, 2.5));
+        }
+        for pin in scene.pins.iter().filter(|pin| pin.selected) {
+            let middle = pin.tip - Vec2::new(0.0, PIN_HEIGHT / 2.0);
+            let area = Rect::around(middle, Vec2::new(PIN_HEIGHT * 0.8, PIN_HEIGHT));
+            self.grid.add(area);
+            self.targets.insert(0, (area, Target::Pin(pin.index)));
+            let artwork = include_str!("../../../assets/icons/map/pin.svg");
+            if let Some(slot) = type_.icon("pin", artwork) {
+                let scale = PIN_HEIGHT / RASTER_SIZE;
+                let size = Vec2::new(slot.width as f32, slot.height as f32) * scale;
+                for (color, grow) in [(c.poi_icon, 2.0), (c.pin, 0.0)] {
+                    let color = color.with_alpha(1.0);
+                    let offset = -size / 2.0;
+                    out.push(Instance::shape(
+                        middle,
+                        Vec2::X,
+                        offset,
+                        slot,
+                        scale,
+                        color,
+                        grow,
+                    ));
+                }
+            }
+            let eye = pin.tip - Vec2::new(0.0, PIN_HEIGHT * 0.6);
+            let white = c.poi_icon.with_alpha(1.0);
+            out.push(Instance::pill(eye, Vec2::splat(12.0), white, white, 0.0));
+
+            let Some(name) = &pin.label else {
+                continue;
+            };
+            let size = 13.0;
+            let style = TextStyle {
+                weight: 650,
+                italic: false,
+                max_width: 110,
+            };
+            let text = type_.shape(name, style);
+            let below = Vec2::new(0.0, 5.0 + text.height * size / 2.0);
+            let space = Vec2::new(text.width, text.height) * size + Vec2::new(8.0, 4.0);
+            self.grid.add(Rect::around(pin.tip + below, space));
+            for (color, grow) in [(c.halo, HALO + 0.5), (c.label, 0.0)] {
+                for glyph in &text.glyphs {
+                    out.push(Instance::shape(
+                        pin.tip + below,
+                        Vec2::X,
+                        Vec2::from(glyph.offset) * size,
+                        glyph.slot,
+                        size / RASTER_SIZE,
+                        color.with_alpha(1.0),
+                        grow,
+                    ));
+                }
+            }
+        }
+        out
     }
 
     fn fade(&mut self, key: u64, shown: bool, seconds: f32) -> f32 {
@@ -260,6 +382,7 @@ fn spots(candidate: &Candidate, text: &ShapedText, zoom: f32) -> Vec<Spot> {
             vec![Spot {
                 key: key(*point),
                 at,
+                world: tile.to_world(*point),
                 boxes,
                 letters: Letters::Straight,
             }]
@@ -294,6 +417,7 @@ fn spots(candidate: &Candidate, text: &ShapedText, zoom: f32) -> Vec<Spot> {
                     Some(Spot {
                         key: key(inside),
                         at,
+                        world: tile.to_world(inside),
                         boxes,
                         letters,
                     })
@@ -527,6 +651,10 @@ impl Rect {
             min: self.min - by,
             max: self.max + by,
         }
+    }
+
+    fn contains(&self, point: Vec2) -> bool {
+        self.min.cmple(point).all() && point.cmplt(self.max).all()
     }
 
     fn overlaps(&self, other: &Self) -> bool {

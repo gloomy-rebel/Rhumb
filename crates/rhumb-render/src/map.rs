@@ -1,9 +1,9 @@
 //! The state of the map, independent of any GPU.
 
 use crate::atlas::SharedAtlas;
-use crate::label::{self, Label};
+use crate::label::{self, Label, LabelKind, Placement};
 use crate::mesh::TileMesh;
-use crate::placement::{Instance, Placer, Scene};
+use crate::placement::{Instance, PlacedPin, Placer, Scene, Target};
 use crate::style::{Kind, Paint, paints};
 use crate::text::Typesetter;
 use crate::theme::Theme;
@@ -39,6 +39,45 @@ impl TileData {
     }
 }
 
+/// A mark on the map.
+#[derive(Debug, Clone)]
+pub struct Pin {
+    pub position: World,
+    /// Shown below the pin when it is selected.
+    pub label: Option<Arc<str>>,
+    pub selected: bool,
+}
+
+/// A place whose name is on the map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPlace {
+    pub name: Arc<str>,
+    /// What it is, such as "Museum".
+    pub kind: &'static str,
+    pub position: World,
+    /// Whether it is an area such as a city, and not a single building.
+    pub is_area: bool,
+}
+
+/// What lies under the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hit {
+    /// The pin with this number.
+    Pin(usize),
+    Place(MapPlace),
+}
+
+impl MapPlace {
+    fn new(name: &Arc<str>, kind: LabelKind, position: World) -> Option<Self> {
+        Some(Self {
+            name: Arc::clone(name),
+            kind: kind.describe()?,
+            position: World::new(position.x.rem_euclid(1.0), position.y),
+            is_area: !matches!(kind, LabelKind::Poi(_)),
+        })
+    }
+}
+
 /// Tiles and labels of the map, and how they look.
 pub struct Map {
     theme: Arc<Theme>,
@@ -48,6 +87,7 @@ pub struct Map {
     atlas: SharedAtlas,
     typesetter: Typesetter,
     placer: Placer,
+    pins: Vec<Pin>,
 }
 
 /// Everything needed to draw the map once.
@@ -133,6 +173,7 @@ impl Map {
             typesetter: Typesetter::new(atlas.clone()),
             atlas,
             placer: Placer::default(),
+            pins: Vec::new(),
         }
     }
 
@@ -142,6 +183,88 @@ impl Map {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = Arc::new(theme);
+    }
+
+    /// Replaces all pins.
+    pub fn set_pins(&mut self, pins: Vec<Pin>) {
+        self.pins = pins;
+    }
+
+    /// What was drawn at a point on the screen.
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        match self.placer.target_at(Vec2::new(x, y))? {
+            Target::Pin(index) => Some(Hit::Pin(*index)),
+            Target::Label { text, kind, at } => MapPlace::new(text, *kind, *at).map(Hit::Place),
+        }
+    }
+
+    /// Searches the names in all loaded tiles for words that start with `text`.
+    pub fn find(&self, text: &str, limit: usize) -> Vec<MapPlace> {
+        let text = text.trim().to_lowercase();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(bool, u32, MapPlace)> = Vec::new();
+        for (id, tile) in &self.tiles {
+            for label in &tile.labels {
+                let Placement::Point(point) = label.place else {
+                    continue;
+                };
+                let name = label.text.to_lowercase();
+                let at_start = name.starts_with(&text);
+                let matches = at_start
+                    || name.match_indices(&text).any(|(index, _)| {
+                        !name[..index].ends_with(|before: char| before.is_alphanumeric())
+                    });
+                if !matches {
+                    continue;
+                }
+                let tile = UnwrappedTile { id: *id, wrap: 0 };
+                let (origin, size) = (tile.origin(), tile.size());
+                let position = World::new(
+                    origin.x + f64::from(point[0]) * size,
+                    origin.y + f64::from(point[1]) * size,
+                );
+                found.extend(
+                    MapPlace::new(&label.text, label.kind, position)
+                        .map(|place| (!at_start, label.priority(), place)),
+                );
+            }
+        }
+        found.sort_by_key(|(inside, priority, _)| (*inside, *priority));
+        let mut places: Vec<MapPlace> = Vec::new();
+        for (.., place) in found {
+            // Every zoom level repeats the names of the one before.
+            let known = places.iter().any(|other| {
+                let (dx, dy) = (
+                    other.position.x - place.position.x,
+                    other.position.y - place.position.y,
+                );
+                other.name == place.name && dx.hypot(dy) < 2e-4
+            });
+            if !known {
+                places.push(place);
+            }
+            if places.len() == limit {
+                break;
+            }
+        }
+        places
+    }
+
+    fn placed_pins(&self, camera: &Camera, viewport: Viewport) -> Vec<PlacedPin> {
+        let place = |(index, pin): (usize, &Pin)| {
+            // Use the copy of the world that is closest to the view.
+            let turns = (camera.centre.x - pin.position.x).round();
+            let nearest = World::new(pin.position.x + turns, pin.position.y);
+            PlacedPin {
+                index,
+                tip: camera.world_to_screen(nearest, viewport).as_vec2(),
+                label: pin.label.clone(),
+                selected: pin.selected,
+            }
+        };
+        self.pins.iter().enumerate().map(place).collect()
     }
 
     pub fn insert_tile(&mut self, id: TileId, tile: impl Into<Arc<TileData>>) {
@@ -200,8 +323,10 @@ impl Map {
         }
         self.forget_old_tiles(wanted.len() + tiles.len());
         let zoom = camera.zoom as f32;
+        let pins = self.placed_pins(camera, viewport);
         let scene = Scene {
             tiles: &tiles,
+            pins: &pins,
             viewport,
             zoom,
             theme: &self.theme,
@@ -323,6 +448,48 @@ mod tests {
         assert!((back[0] - 0.25).abs() < 1e-4 && (back[1] - 0.75).abs() < 1e-4);
         let expected = camera.world_to_screen(drawn.to_world([0.25, 0.75]), VIEW);
         assert!((expected.as_vec2() - at).length() < 0.01);
+    }
+
+    #[test]
+    fn places_and_pins_can_be_clicked() {
+        let camera = Camera::new(LonLat::new(13.4, 52.5), 12.0);
+        let mut map = Map::new(Theme::daylight());
+        map.insert_tile(TileId::new(0, 0, 0), city("Middle"));
+        let middle = World::new(0.5, 0.5);
+        let camera = Camera {
+            centre: middle,
+            ..camera
+        };
+        let (x, y) = (VIEW.width as f32 / 2.0, VIEW.height as f32 / 2.0);
+        map.frame(&camera, VIEW, f32::INFINITY);
+        let Some(Hit::Place(place)) = map.hit(x, y - 8.0) else {
+            panic!("expected a place");
+        };
+        assert_eq!((&*place.name, place.is_area), ("Middle", true));
+        assert_eq!(map.hit(x + 300.0, y), None);
+
+        let pin = |selected| Pin {
+            position: middle,
+            label: None,
+            selected,
+        };
+        map.set_pins(vec![pin(false), pin(true)]);
+        map.frame(&camera, VIEW, f32::INFINITY);
+        assert_eq!(map.hit(x, y - 20.0), Some(Hit::Pin(1)));
+        assert_eq!(map.hit(x, y + 5.0), Some(Hit::Pin(0)));
+    }
+
+    #[test]
+    fn names_are_found_by_their_words() {
+        let mut map = Map::new(Theme::daylight());
+        map.insert_tile(TileId::new(0, 0, 0), city("São Paulo"));
+        map.insert_tile(TileId::new(1, 0, 0), city("São Paulo"));
+        let names = |text: &str| map.find(text, 5).len();
+        assert_eq!(names("são"), 2);
+        assert_eq!(names("PAU"), 2);
+        assert_eq!(names("aulo"), 0);
+        assert_eq!(names(" "), 0);
+        assert_eq!(map.find("são", 1).len(), 1);
     }
 
     #[test]

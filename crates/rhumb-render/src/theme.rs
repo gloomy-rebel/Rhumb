@@ -101,6 +101,7 @@ pub struct Colors {
     pub poi_education: Color,
     pub poi_service: Color,
     pub poi_icon: Color,
+    pub pin: Color,
     pub panel: Color,
     pub panel_edge: Color,
 }

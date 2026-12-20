@@ -14,5 +14,5 @@ mod text;
 mod theme;
 
 pub use gpu::{Area, GlassPanel, Renderer};
-pub use map::{Frame, Map, TileData};
+pub use map::{Frame, Hit, Map, MapPlace, Pin, TileData};
 pub use theme::{Color, Colors, Theme};

@@ -45,6 +45,30 @@ pub enum LabelKind {
     HouseNumber,
 }
 
+impl LabelKind {
+    /// What a label stands for, if it is a place that can be opened.
+    pub(crate) fn describe(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Country => "Country",
+            Self::Region => "Region",
+            Self::City => "City",
+            Self::Town => "Town",
+            Self::Village => "Village",
+            Self::Suburb => "District",
+            Self::Neighbourhood => "Neighbourhood",
+            Self::Island => "Island",
+            Self::Lake => "Lake",
+            Self::Nature => "Park",
+            Self::Peak => "Mountain",
+            Self::Airport => "Airport",
+            Self::Poi(symbol) => symbol.describe(),
+            Self::Sea | Self::River | Self::Road(_) | Self::Shield | Self::HouseNumber => {
+                return None;
+            }
+        })
+    }
+}
+
 /// Road importance as far as names are concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RoadName {
@@ -101,6 +125,29 @@ impl Symbol {
             ("swimming" | "pitch" | "golf" | "sports_centre", _) => Self::Sport,
             _ => return None,
         })
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Food => "Restaurant",
+            Self::Cafe => "Café",
+            Self::Bar => "Bar",
+            Self::Shop => "Shop",
+            Self::Lodging => "Lodging",
+            Self::Park => "Park",
+            Self::Museum => "Museum",
+            Self::Theatre => "Theatre",
+            Self::School => "School",
+            Self::Health => "Health",
+            Self::Rail => "Station",
+            Self::Bus => "Bus station",
+            Self::Parking => "Car park",
+            Self::Fuel => "Petrol station",
+            Self::Bank => "Bank",
+            Self::Worship => "Place of worship",
+            Self::Star => "Sight",
+            Self::Sport => "Sports",
+        }
     }
 
     pub(crate) fn color(self, theme: &Theme) -> Color {
