@@ -101,6 +101,7 @@ pub struct Renderer {
     linear_target: bool,
     sampler: wgpu::Sampler,
     texture_layout: wgpu::BindGroupLayout,
+    compose_layout: wgpu::BindGroupLayout,
 
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -191,6 +192,8 @@ struct Targets {
     multisampled: wgpu::TextureView,
     scene: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
+    /// The sharp and the blurred map together.
+    compose_group: wgpu::BindGroup,
     /// Two small textures that take turns while blurring.
     small: [(wgpu::TextureView, wgpu::BindGroup); 2],
 }
@@ -217,26 +220,29 @@ impl Renderer {
         let places_layout =
             uniform_layout("rhumb tile place", true, size_of::<GpuTilePlace>() as u64);
         let screen_layout = uniform_layout("rhumb screen", false, size_of::<Screen>() as u64);
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler_entry = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rhumb texture"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &[texture_entry(0), sampler_entry],
+        });
+        let compose_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rhumb compose"),
+            entries: &[texture_entry(0), sampler_entry, texture_entry(2)],
         });
 
         let uniform = |label, size| {
@@ -280,6 +286,7 @@ impl Renderer {
             &texture_layout,
             &sampler,
             &atlas.create_view(&Default::default()),
+            None,
         );
 
         let map_pipeline = pipeline(
@@ -337,7 +344,7 @@ impl Renderer {
             )
         };
         let small = [&screen_layout, &texture_layout];
-        let full = [&screen_layout, &texture_layout, &texture_layout];
+        let full = [&screen_layout, &compose_layout];
 
         let place_stride = (size_of::<GpuTilePlace>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment);
@@ -349,6 +356,7 @@ impl Renderer {
             compose_pipeline: screen_pipeline("compose", &full, format),
             sampler,
             texture_layout,
+            compose_layout,
             globals,
             globals_group,
             places: Growing::new(device, wgpu::BufferUsages::UNIFORM),
@@ -608,8 +616,7 @@ impl Renderer {
         pass.set_scissor_rect(clip.0, clip.1, clip.2, clip.3);
         pass.set_pipeline(&self.compose_pipeline);
         pass.set_bind_group(0, &self.screen_group, &[]);
-        pass.set_bind_group(1, &targets.scene_group, &[]);
-        pass.set_bind_group(2, group_a, &[]);
+        pass.set_bind_group(1, &targets.compose_group, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -621,7 +628,8 @@ impl Renderer {
         };
         let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let sampled = drawn | wgpu::TextureUsages::TEXTURE_BINDING;
-        let group = |view: &_| texture_group(device, &self.texture_layout, &self.sampler, view);
+        let group =
+            |view: &_| texture_group(device, &self.texture_layout, &self.sampler, view, None);
 
         let scene = view("rhumb scene", size, 1, sampled);
         let small_size = (size.0.div_ceil(BLUR_SHRINK), size.1.div_ceil(BLUR_SHRINK));
@@ -630,12 +638,20 @@ impl Renderer {
             let group = group(&view);
             (view, group)
         };
+        let small = [small(), small()];
         Targets {
             size,
             multisampled: view("rhumb multisampled", size, SAMPLES, drawn),
+            compose_group: texture_group(
+                device,
+                &self.compose_layout,
+                &self.sampler,
+                &scene,
+                Some(&small[0].0),
+            ),
             scene_group: group(&scene),
             scene,
-            small: [small(), small()],
+            small,
         }
     }
 }
@@ -719,25 +735,30 @@ fn texture(
     }
 }
 
+/// Binds a texture and the sampler, and a second texture if the layout has one.
 fn texture_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
+    second: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
+    let texture = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
+    let mut entries = vec![
+        texture(0, view),
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        },
+    ];
+    entries.extend(second.map(|view| texture(2, view)));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("rhumb texture"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
+        entries: &entries,
     })
 }
 

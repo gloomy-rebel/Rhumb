@@ -1,6 +1,8 @@
 //! Draws a view of the map to a PNG file without opening a window.
 //!
 //! `cargo run -p rhumb-render --example snapshot -- out.png 13.4 52.52 12 [bearing] [style]`
+//!
+//! Set `RHUMB_TIMING=1` to also measure how long frames take while the map moves.
 
 use anyhow::{Context, Result, bail};
 use rhumb_geo::{Camera, LonLat, Viewport};
@@ -70,7 +72,16 @@ async fn main() -> Result<()> {
 
     let instance = wgpu::Instance::default();
     let adapter = instance.request_adapter(&Default::default()).await?;
-    let (device, queue) = adapter.request_device(&Default::default()).await?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            // The same limit that the app has to work with.
+            required_limits: wgpu::Limits {
+                max_bind_groups: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&device, format);
     let size = wgpu::Extent3d {
@@ -101,6 +112,35 @@ async fn main() -> Result<()> {
         radius: 18.0,
     };
     renderer.prepare(&device, &queue, &frame, area, &[panel]);
+    if std::env::var_os("RHUMB_TIMING").is_some() {
+        let view = target.create_view(&Default::default());
+        let mut times = Vec::new();
+        for step in 0..300 {
+            let started = Instant::now();
+            let mut moving = camera;
+            moving.bearing += f64::from(step) * 0.004;
+            moving.zoom -= f64::from(step) * 0.002;
+            let (frame, _) = map.frame(&moving, viewport, 0.016);
+            renderer.prepare(&device, &queue, &frame, area, &[panel]);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let all = (0, 0, size.width, size.height);
+            renderer.render(&mut encoder, &view, (0.0, 0.0), all);
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            times.push(started.elapsed());
+        }
+        times.sort();
+        let at = |percent: usize| times[(times.len() - 1) * percent / 100];
+        eprintln!(
+            "{}x{} frames: median {:.1?}, 95% within {:.1?}, slowest {:.1?}",
+            size.width,
+            size.height,
+            at(50),
+            at(95),
+            at(100),
+        );
+        renderer.prepare(&device, &queue, &frame, area, &[panel]);
+    }
     let bytes_per_row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

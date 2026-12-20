@@ -20,8 +20,8 @@ struct Screen {
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(1) @binding(0) var source: texture_2d<f32>;
 @group(1) @binding(1) var source_sampler: sampler;
-@group(2) @binding(0) var blurred: texture_2d<f32>;
-@group(2) @binding(1) var blurred_sampler: sampler;
+// Only bound while composing. The app's GPU device allows no more than two groups.
+@group(1) @binding(2) var blurred: texture_2d<f32>;
 
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -77,7 +77,7 @@ fn distance_to(panel: Panel, at: vec2<f32>) -> f32 {
 @fragment
 fn compose(in: Varying) -> @location(0) vec4<f32> {
     var color = textureSample(source, source_sampler, in.uv).rgb;
-    let soft = textureSample(blurred, blurred_sampler, in.uv).rgb;
+    let soft = textureSample(blurred, source_sampler, in.uv).rgb;
     let at = in.uv * screen.viewport;
 
     for (var i = 0u; i < screen.count; i++) {
