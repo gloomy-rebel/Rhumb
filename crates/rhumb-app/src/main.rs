@@ -1,1 +1,56 @@
-fn main() {}
+// Release builds on Windows should not open a console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod map_view;
+mod settings;
+mod view;
+
+use app::App;
+use iced::{Font, Size, window};
+use std::cell::RefCell;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> anyhow::Result<()> {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("warn,rhumb_app=info,rhumb_tiles=info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    // Anything that can go wrong at the start should be reported before a window opens.
+    let started = RefCell::new(Some(App::new()?));
+    let boot = move || started.take().expect("the app starts only once");
+
+    iced::application(boot, App::update, App::view)
+        .title("Rhumb")
+        .theme(|app: &App| {
+            if app.map.theme().dark {
+                iced::Theme::Dark
+            } else {
+                iced::Theme::Light
+            }
+        })
+        .subscription(App::subscription)
+        .font(rhumb_ui::FONT)
+        .default_font(Font::with_name(rhumb_ui::FONT_NAME))
+        .window(window_settings())
+        .run()?;
+    Ok(())
+}
+
+fn window_settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(1180.0, 780.0),
+        min_size: Some(Size::new(480.0, 400.0)),
+        // Settings are saved before the window closes.
+        exit_on_close_request: false,
+        #[cfg(target_os = "macos")]
+        platform_specific: window::settings::PlatformSpecific {
+            title_hidden: true,
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+        },
+        #[cfg(not(target_os = "macos"))]
+        decorations: false,
+        ..window::Settings::default()
+    }
+}

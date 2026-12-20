@@ -1,0 +1,204 @@
+//! Choices that are remembered between launches.
+
+use anyhow::{Context, Result};
+use rhumb_geo::{Camera, LonLat};
+use rhumb_render::Theme;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Address of the default map service.
+const MAP_SERVICE: &str = "https://tiles.openfreemap.org/planet";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub style: MapStyle,
+    /// TileJSON address of a vector tile service that follows the OpenMapTiles schema.
+    pub map_service: String,
+    /// Skips animations.
+    pub reduce_motion: bool,
+    pub view: View,
+}
+
+/// Where the map was left.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub longitude: f64,
+    pub latitude: f64,
+    pub zoom: f64,
+    /// Degrees clockwise from north.
+    pub bearing: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MapStyle {
+    /// Follows the system appearance.
+    #[default]
+    Automatic,
+    Daylight,
+    Midnight,
+    Quiet,
+}
+
+impl MapStyle {
+    pub const ALL: [Self; 4] = [Self::Automatic, Self::Daylight, Self::Midnight, Self::Quiet];
+
+    pub fn theme(self, system_is_dark: bool) -> Theme {
+        match self {
+            Self::Automatic if system_is_dark => Theme::midnight(),
+            Self::Automatic | Self::Daylight => Theme::daylight(),
+            Self::Midnight => Theme::midnight(),
+            Self::Quiet => Theme::quiet(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Daylight => "Daylight",
+            Self::Midnight => "Midnight",
+            Self::Quiet => "Quiet",
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            style: MapStyle::default(),
+            map_service: MAP_SERVICE.to_owned(),
+            reduce_motion: false,
+            view: View::default(),
+        }
+    }
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            longitude: 10.0,
+            latitude: 34.0,
+            zoom: 2.2,
+            bearing: 0.0,
+        }
+    }
+}
+
+impl View {
+    pub fn camera(self) -> Camera {
+        let default = Self::default();
+        let or = |value: f64, default: f64| if value.is_finite() { value } else { default };
+        let centre = LonLat::new(
+            or(self.longitude, default.longitude),
+            or(self.latitude, default.latitude),
+        );
+        Camera {
+            bearing: or(self.bearing, 0.0).to_radians(),
+            ..Camera::new(centre, or(self.zoom, default.zoom))
+        }
+    }
+}
+
+impl From<&Camera> for View {
+    fn from(camera: &Camera) -> Self {
+        let centre = camera.centre.to_lon_lat();
+        Self {
+            longitude: centre.lon,
+            latitude: centre.lat,
+            zoom: camera.zoom,
+            bearing: camera.bearing.to_degrees(),
+        }
+    }
+}
+
+/// Reads and writes the settings file.
+#[derive(Debug)]
+pub struct SettingsFile {
+    path: PathBuf,
+    /// Set when the file could not be understood, so that it is not overwritten.
+    protected: bool,
+}
+
+impl SettingsFile {
+    /// Opens the settings, falling back to the defaults if there are none.
+    pub fn open(path: PathBuf) -> (Self, Settings) {
+        let (settings, protected) = match read(&path) {
+            Ok(settings) => (settings.unwrap_or_default(), false),
+            Err(error) => {
+                tracing::error!(%error, "using default settings");
+                (Settings::default(), true)
+            }
+        };
+        (Self { path, protected }, settings)
+    }
+
+    pub fn save(&self, settings: &Settings) -> Result<()> {
+        if self.protected {
+            return Ok(());
+        }
+        let folder = self.path.parent().context("settings need a folder")?;
+        std::fs::create_dir_all(folder)?;
+        // Replacing the file in one step keeps it whole if the app is stopped midway.
+        let draft = self.path.with_extension("toml.new");
+        std::fs::write(&draft, toml::to_string_pretty(settings)?)?;
+        std::fs::rename(&draft, &self.path)?;
+        Ok(())
+    }
+}
+
+fn read(path: &Path) -> Result<Option<Settings>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let settings =
+        toml::from_str(&text).with_context(|| format!("cannot understand {}", path.display()))?;
+    Ok(Some(settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config/settings.toml");
+        let (file, mut settings) = SettingsFile::open(path.clone());
+        assert_eq!(settings, Settings::default());
+        settings.style = MapStyle::Quiet;
+        settings.view.zoom = 11.5;
+        file.save(&settings).unwrap();
+        assert_eq!(SettingsFile::open(path).1, settings);
+    }
+
+    #[test]
+    fn a_damaged_file_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        std::fs::write(&path, "style = 7").unwrap();
+        let (file, settings) = SettingsFile::open(path.clone());
+        assert_eq!(settings, Settings::default());
+        file.save(&settings).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "style = 7");
+    }
+
+    #[test]
+    fn missing_entries_use_defaults() {
+        let settings: Settings = toml::from_str("style = \"midnight\"").unwrap();
+        assert_eq!(settings.style, MapStyle::Midnight);
+        assert_eq!(settings.map_service, MAP_SERVICE);
+    }
+
+    #[test]
+    fn views_survive_odd_numbers() {
+        let view = View {
+            zoom: f64::NAN,
+            ..View::default()
+        };
+        assert_eq!(view.camera().zoom, View::default().zoom);
+    }
+}

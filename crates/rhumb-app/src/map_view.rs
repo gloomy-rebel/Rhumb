@@ -1,0 +1,303 @@
+//! The widget that shows the map and turns pointer input into movement.
+
+use iced::advanced::mouse::{Click, click};
+use iced::keyboard::{self, Modifiers};
+use iced::widget::shader::{self, Action, Viewport};
+use iced::{Event, Point, Rectangle, Size, Vector, mouse, window};
+use rhumb_render::{Area, Frame, GlassPanel, Renderer};
+use rhumb_ui::GlassLayer;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Only movement this recent decides how fast the map is thrown.
+const THROW_WINDOW: Duration = Duration::from_millis(80);
+
+/// What the user did to the map. Positions are relative to the map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    Resized(Size),
+    Grabbed,
+    Dragged(Vector),
+    /// Let go while moving, in pixels per second.
+    Thrown(Vector),
+    /// Turned by an angle in radians.
+    Turned(f32),
+    /// Zoom levels and the point that stays in place.
+    Zoomed(f32, Point),
+}
+
+/// The map as a widget.
+pub struct MapView {
+    pub frame: Option<Arc<Frame>>,
+    pub glass: GlassLayer,
+}
+
+#[derive(Debug, Default)]
+pub struct State {
+    size: Size,
+    modifiers: Modifiers,
+    drag: Option<Drag>,
+    last_click: Option<Click>,
+}
+
+#[derive(Debug)]
+struct Drag {
+    turning: bool,
+    last: Point,
+    recent: VecDeque<(Instant, Point)>,
+}
+
+impl Drag {
+    fn velocity(&self, now: Instant) -> Vector {
+        let recent = || {
+            self.recent
+                .iter()
+                .filter(|(time, _)| now.duration_since(*time) < THROW_WINDOW)
+        };
+        match (recent().next(), recent().next_back()) {
+            (Some((start, from)), Some((end, to))) if end > start => {
+                (*to - *from) * (1.0 / end.duration_since(*start).as_secs_f32().max(0.008))
+            }
+            _ => Vector::ZERO,
+        }
+    }
+}
+
+impl shader::Program<Input> for MapView {
+    type State = State;
+    type Primitive = MapPrimitive;
+
+    fn update(
+        &self,
+        state: &mut State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Input>> {
+        if state.size != bounds.size() {
+            state.size = bounds.size();
+            return Some(Action::publish(Input::Resized(state.size)));
+        }
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+                None
+            }
+            Event::Window(window::Event::Unfocused) => {
+                state.drag = None;
+                None
+            }
+            Event::Mouse(event) => self.pointer(state, event, bounds, cursor),
+            _ => None,
+        }
+    }
+
+    fn draw(&self, _: &State, _: mouse::Cursor, _: Rectangle) -> MapPrimitive {
+        self.glass.clear();
+        MapPrimitive {
+            frame: self.frame.clone(),
+            glass: self.glass.clone(),
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &State,
+        _: Rectangle,
+        _: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.drag.is_some() {
+            mouse::Interaction::Grabbing
+        } else {
+            mouse::Interaction::Idle
+        }
+    }
+}
+
+impl MapView {
+    fn pointer(
+        &self,
+        state: &mut State,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Input>> {
+        let now = Instant::now();
+        match *event {
+            mouse::Event::ButtonPressed(button @ (mouse::Button::Left | mouse::Button::Right)) => {
+                let position = cursor.position_in(bounds)?;
+                let turning = button == mouse::Button::Right || state.modifiers.command();
+                let click = Click::new(position, button, state.last_click);
+                state.last_click = Some(click);
+                if click.kind() == click::Kind::Double && !turning {
+                    return Some(Action::publish(Input::Zoomed(1.0, position)).and_capture());
+                }
+                state.drag = Some(Drag {
+                    turning,
+                    last: position,
+                    recent: VecDeque::from([(now, position)]),
+                });
+                Some(Action::publish(Input::Grabbed).and_capture())
+            }
+            mouse::Event::CursorMoved { position } => {
+                let drag = state.drag.as_mut()?;
+                let position = position - Vector::new(bounds.x, bounds.y);
+                let delta = position - drag.last;
+                let input = if drag.turning {
+                    let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+                    Input::Turned(angle_between(centre, drag.last, position))
+                } else {
+                    Input::Dragged(delta)
+                };
+                drag.last = position;
+                drag.recent.push_back((now, position));
+                if drag.recent.len() > 32 {
+                    drag.recent.pop_front();
+                }
+                Some(Action::publish(input).and_capture())
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left | mouse::Button::Right) => {
+                let drag = state.drag.take()?;
+                let velocity = if drag.turning {
+                    Vector::ZERO
+                } else {
+                    drag.velocity(now)
+                };
+                Some(Action::publish(Input::Thrown(velocity)).and_capture())
+            }
+            mouse::Event::WheelScrolled { delta } => {
+                let position = cursor.position_in(bounds)?;
+                let levels = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * 0.35,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 140.0,
+                };
+                let input = Input::Zoomed(levels.clamp(-1.5, 1.5), position);
+                Some(Action::publish(input).and_capture())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How far the map turns when the pointer moves around its centre.
+fn angle_between(centre: Point, from: Point, to: Point) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let angle = |point: Point| (point.y - centre.y).atan2(point.x - centre.x);
+    (angle(to) - angle(from) + PI).rem_euclid(TAU) - PI
+}
+
+/// One drawing of the map.
+#[derive(Debug)]
+pub struct MapPrimitive {
+    frame: Option<Arc<Frame>>,
+    glass: GlassLayer,
+}
+
+/// Keeps the map renderer alive between frames.
+#[derive(Debug)]
+pub struct MapPipeline {
+    renderer: Renderer,
+    position: (f32, f32),
+}
+
+impl shader::Pipeline for MapPipeline {
+    fn new(
+        device: &iced::wgpu::Device,
+        _queue: &iced::wgpu::Queue,
+        format: iced::wgpu::TextureFormat,
+    ) -> Self {
+        Self {
+            renderer: Renderer::new(device, format),
+            position: (0.0, 0.0),
+        }
+    }
+}
+
+impl shader::Primitive for MapPrimitive {
+    type Pipeline = MapPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut MapPipeline,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        let scale = viewport.scale_factor();
+        let panels: Vec<_> = self
+            .glass
+            .panes()
+            .into_iter()
+            .map(|pane| GlassPanel {
+                x: pane.bounds.x - bounds.x,
+                y: pane.bounds.y - bounds.y,
+                width: pane.bounds.width,
+                height: pane.bounds.height,
+                radius: pane.radius,
+            })
+            .collect();
+        let area = Area {
+            width: bounds.width,
+            height: bounds.height,
+            scale,
+        };
+        pipeline.position = (bounds.x * scale, bounds.y * scale);
+        pipeline
+            .renderer
+            .prepare(device, queue, frame, area, &panels);
+    }
+
+    fn render(
+        &self,
+        pipeline: &MapPipeline,
+        encoder: &mut iced::wgpu::CommandEncoder,
+        target: &iced::wgpu::TextureView,
+        clip: &Rectangle<u32>,
+    ) {
+        if self.frame.is_some() {
+            pipeline.renderer.render(
+                encoder,
+                target,
+                pipeline.position,
+                (clip.x, clip.y, clip.width, clip.height),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_follows_the_pointer() {
+        let centre = Point::new(100.0, 100.0);
+        let quarter = angle_between(centre, Point::new(200.0, 100.0), Point::new(100.0, 200.0));
+        assert!((quarter - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        // Crossing the left side must not cause a full turn.
+        let small = angle_between(centre, Point::new(0.0, 101.0), Point::new(0.0, 99.0));
+        assert!(small.abs() < 0.1);
+    }
+
+    #[test]
+    fn only_recent_movement_throws_the_map() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let drag = Drag {
+            turning: false,
+            last: Point::ORIGIN,
+            recent: VecDeque::from([
+                (at(0), Point::ORIGIN),
+                (at(100), Point::new(50.0, 0.0)),
+                (at(150), Point::new(100.0, 0.0)),
+            ]),
+        };
+        assert!((drag.velocity(at(160)).x - 1000.0).abs() < 1.0);
+        assert_eq!(drag.velocity(at(400)), Vector::ZERO);
+    }
+}

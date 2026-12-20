@@ -1,0 +1,329 @@
+//! The state of the app and how it reacts to the user.
+
+use crate::map_view::Input;
+use crate::settings::{MapStyle, Settings, SettingsFile, View};
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use iced::futures::stream;
+use iced::keyboard::{self, Key, key};
+use iced::{Size, Subscription, Task, theme, time, window};
+use rhumb_geo::{Camera, Motion, TileId, Units, Viewport};
+use rhumb_render::{Frame, Map, TileData};
+use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
+use rhumb_ui::{GlassLayer, Tokens};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::runtime::Runtime;
+
+const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
+const SAVE_INTERVAL: Duration = Duration::from_secs(3);
+/// Input can arrive far more often than the screen is refreshed.
+const MIN_FRAME_TIME: Duration = Duration::from_millis(4);
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Map(Input),
+    TileReady(TileId, Arc<TileData>),
+    /// The screen is ready for another picture.
+    Tick,
+    Retry,
+    Key(keyboard::Event),
+    SystemTheme(theme::Mode),
+    ZoomIn,
+    ZoomOut,
+    FaceNorth,
+    Toggle(Popover),
+    ChooseStyle(MapStyle),
+    OpenLink(&'static str),
+    Window(WindowAction),
+    CloseRequested(window::Id),
+}
+
+/// A panel that opens from a button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popover {
+    Styles,
+    Credits,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum WindowAction {
+    Drag,
+    Resize(window::Direction),
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+pub struct App {
+    pub map: Map,
+    pub camera: Camera,
+    pub frame: Option<Arc<Frame>>,
+    pub glass: GlassLayer,
+    pub popover: Option<Popover>,
+    pub settings: Settings,
+    pub units: Units,
+    viewport: Viewport,
+    motion: Motion,
+    animating: bool,
+    last_frame: Instant,
+    system_is_dark: bool,
+    loader: TileLoader<TileData>,
+    settings_file: SettingsFile,
+    last_save: Instant,
+    /// Keeps downloads running for as long as the app does.
+    _runtime: Runtime,
+}
+
+impl App {
+    pub fn new() -> Result<(Self, Task<Message>)> {
+        let folders = ProjectDirs::from("io.github", "gloomyrebel", "Rhumb")
+            .context("this account has no home folder")?;
+        let (settings_file, settings) =
+            SettingsFile::open(folders.config_dir().join("settings.toml"));
+        let locale = sys_locale::get_locale().unwrap_or_else(|| "en".to_owned());
+        let language = locale
+            .split(['-', '_', '.'])
+            .next()
+            .unwrap_or("en")
+            .to_owned();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(6)
+            .thread_name("rhumb-tiles")
+            .enable_all()
+            .build()?;
+        let cache = Cache::open(&folders.cache_dir().join("tiles.sqlite3"), CACHE_BYTES)
+            .inspect_err(|error| tracing::warn!(%error, "tiles will not be kept on disk"))
+            .ok();
+        let config = SourceConfig {
+            url: settings.map_service.clone(),
+            user_agent: concat!("Rhumb/", env!("CARGO_PKG_VERSION")).to_owned(),
+        };
+        let (loader, finished) = TileLoader::new(
+            runtime.handle().clone(),
+            Source::new(config, cache)?,
+            move |_, tile| TileData::new(tile, &language),
+        );
+        let tiles = Task::stream(stream::unfold(finished, |mut finished| async {
+            let loaded = finished.recv().await?;
+            Some((
+                Message::TileReady(loaded.id, Arc::new(loaded.value)),
+                finished,
+            ))
+        }));
+
+        let now = Instant::now();
+        let app = Self {
+            map: Map::new(settings.style.theme(false)),
+            camera: settings.view.camera(),
+            frame: None,
+            glass: GlassLayer::default(),
+            popover: None,
+            units: Units::for_locale(&locale),
+            viewport: Viewport::new(1.0, 1.0),
+            motion: Motion::new(settings.reduce_motion),
+            animating: false,
+            last_frame: now,
+            system_is_dark: false,
+            loader,
+            settings,
+            settings_file,
+            last_save: now,
+            _runtime: runtime,
+        };
+        let theme = iced::system::theme().map(Message::SystemTheme);
+        Ok((app, Task::batch([tiles, theme])))
+    }
+
+    pub fn tokens(&self) -> Tokens {
+        Tokens::new(self.map.theme().dark)
+    }
+
+    /// Whether the map service cannot be reached.
+    pub fn is_offline(&self) -> bool {
+        self.loader.is_failing()
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Map(input) => self.map_input(input),
+            Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
+            Message::Tick | Message::Retry => {}
+            Message::Key(event) => self.key(&event),
+            Message::SystemTheme(mode) => {
+                self.system_is_dark = mode == theme::Mode::Dark;
+                self.apply_style();
+            }
+            Message::ZoomIn => self.zoom(1.0),
+            Message::ZoomOut => self.zoom(-1.0),
+            Message::FaceNorth => self.motion.turn_to(0.0),
+            Message::Toggle(popover) => {
+                self.popover = (self.popover != Some(popover)).then_some(popover);
+            }
+            Message::ChooseStyle(style) => {
+                self.settings.style = style;
+                self.apply_style();
+                self.save();
+            }
+            Message::OpenLink(url) => {
+                if let Err(error) = open::that_detached(url) {
+                    tracing::warn!(%error, url, "could not open the browser");
+                }
+            }
+            Message::Window(action) => return window_action(action),
+            Message::CloseRequested(id) => {
+                self.save();
+                return window::close(id);
+            }
+        }
+        self.refresh();
+        Task::none()
+    }
+
+    fn map_input(&mut self, input: Input) {
+        match input {
+            Input::Resized(Size { width, height }) => {
+                self.viewport = Viewport::new(f64::from(width), f64::from(height));
+                self.camera.constrain(self.viewport);
+            }
+            Input::Grabbed => {
+                self.motion.stop();
+                self.popover = None;
+            }
+            Input::Dragged(delta) => {
+                self.camera.pan((delta.x.into(), delta.y.into()).into());
+                self.camera.constrain(self.viewport);
+            }
+            Input::Thrown(velocity) => {
+                self.motion
+                    .throw((velocity.x.into(), velocity.y.into()).into());
+            }
+            Input::Turned(angle) => {
+                let bearing = self.camera.bearing - f64::from(angle);
+                self.camera
+                    .rotate_around(bearing, self.viewport.centre(), self.viewport);
+                self.camera.constrain(self.viewport);
+            }
+            Input::Zoomed(levels, anchor) => {
+                let anchor = (anchor.x.into(), anchor.y.into()).into();
+                self.motion.zoom_by(&self.camera, levels.into(), anchor);
+            }
+        }
+    }
+
+    fn key(&mut self, event: &keyboard::Event) {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return;
+        };
+        let turn = std::f64::consts::PI / 12.0;
+        let mut pan = |x: f64, y: f64| {
+            // A throw of this speed glides for about a fifth of a screen.
+            let speed = 5.0 * self.viewport.width.min(self.viewport.height) / 5.0;
+            if self.motion.reduced {
+                self.camera.pan((x * speed / 5.0, y * speed / 5.0).into());
+                self.camera.constrain(self.viewport);
+            } else {
+                self.motion.throw((x * speed, y * speed).into());
+            }
+        };
+        match key.as_ref() {
+            Key::Named(key::Named::ArrowLeft) if modifiers.shift() => {
+                self.motion.turn_to(self.camera.bearing - turn);
+            }
+            Key::Named(key::Named::ArrowRight) if modifiers.shift() => {
+                self.motion.turn_to(self.camera.bearing + turn);
+            }
+            Key::Named(key::Named::ArrowLeft) => pan(1.0, 0.0),
+            Key::Named(key::Named::ArrowRight) => pan(-1.0, 0.0),
+            Key::Named(key::Named::ArrowUp) => pan(0.0, 1.0),
+            Key::Named(key::Named::ArrowDown) => pan(0.0, -1.0),
+            Key::Named(key::Named::Escape) => self.popover = None,
+            Key::Character("+" | "=") => self.zoom(1.0),
+            Key::Character("-" | "_") => self.zoom(-1.0),
+            Key::Character("n") if modifiers.is_empty() => self.motion.turn_to(0.0),
+            _ => {}
+        }
+    }
+
+    fn zoom(&mut self, levels: f64) {
+        self.motion
+            .zoom_by(&self.camera, levels, self.viewport.centre());
+    }
+
+    fn apply_style(&mut self) {
+        let theme = self.settings.style.theme(self.system_is_dark);
+        self.map.set_theme(theme);
+    }
+
+    /// Moves the camera and prepares the next picture.
+    fn refresh(&mut self) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_frame);
+        if elapsed < MIN_FRAME_TIME && self.frame.is_some() {
+            self.animating = true;
+            return;
+        }
+        self.last_frame = now;
+        // After a pause, start moving gently instead of jumping ahead.
+        let seconds = if self.is_moving() {
+            elapsed.as_secs_f64().min(0.05)
+        } else {
+            1.0 / 60.0
+        };
+        self.motion.step(&mut self.camera, self.viewport, seconds);
+        self.loader
+            .want(&self.map.missing_tiles(&self.camera, self.viewport));
+        let label_time = if self.motion.reduced {
+            f32::INFINITY
+        } else {
+            seconds as f32
+        };
+        let (frame, labels_moving) = self.map.frame(&self.camera, self.viewport, label_time);
+        self.frame = Some(Arc::new(frame));
+        self.animating = labels_moving;
+
+        if !self.is_moving() && now.duration_since(self.last_save) > SAVE_INTERVAL {
+            self.save();
+        }
+    }
+
+    fn is_moving(&self) -> bool {
+        self.animating || self.motion.is_active()
+    }
+
+    fn save(&mut self) {
+        self.last_save = Instant::now();
+        let view = View::from(&self.camera);
+        self.settings.view = view;
+        if let Err(error) = self.settings_file.save(&self.settings) {
+            tracing::warn!(%error, "could not save the settings");
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut active = vec![
+            keyboard::listen().map(Message::Key),
+            iced::system::theme_changes().map(Message::SystemTheme),
+            window::close_requests().map(Message::CloseRequested),
+        ];
+        if self.is_moving() {
+            active.push(window::frames().map(|_| Message::Tick));
+        }
+        if self.is_offline() {
+            active.push(time::every(Duration::from_secs(2)).map(|_| Message::Retry));
+        }
+        Subscription::batch(active)
+    }
+}
+
+fn window_action(action: WindowAction) -> Task<Message> {
+    window::latest().and_then(move |id| match action {
+        WindowAction::Drag => window::drag(id),
+        WindowAction::Resize(direction) => window::drag_resize(id, direction),
+        WindowAction::Minimize => window::minimize(id, true),
+        WindowAction::ToggleMaximize => window::toggle_maximize(id),
+        WindowAction::Close => Task::done(Message::CloseRequested(id)),
+    })
+}
