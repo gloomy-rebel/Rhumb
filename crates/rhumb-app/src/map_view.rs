@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// Only movement this recent decides how fast the map is thrown.
 const THROW_WINDOW: Duration = Duration::from_millis(80);
+/// A pointer that moved less than this, in pixels, was only meant to click.
+const CLICK_RANGE: f32 = 4.0;
 
 /// What the user did to the map. Positions are relative to the map.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,6 +25,9 @@ pub enum Input {
     Thrown(Vector),
     /// Turned by an angle in radians.
     Turned(f32),
+    Clicked(Point),
+    /// Clicked with the other button.
+    PinDropped(Point),
     /// Zoom levels and the point that stays in place.
     Zoomed(f32, Point),
 }
@@ -44,6 +49,9 @@ pub struct State {
 #[derive(Debug)]
 struct Drag {
     turning: bool,
+    start: Point,
+    /// Whether the pointer has left the spot where it went down.
+    moved: bool,
     last: Point,
     recent: VecDeque<(Instant, Point)>,
 }
@@ -135,6 +143,8 @@ impl MapView {
                 }
                 state.drag = Some(Drag {
                     turning,
+                    start: position,
+                    moved: false,
                     last: position,
                     recent: VecDeque::from([(now, position)]),
                 });
@@ -143,6 +153,10 @@ impl MapView {
             mouse::Event::CursorMoved { position } => {
                 let drag = state.drag.as_mut()?;
                 let position = position - Vector::new(bounds.x, bounds.y);
+                if !drag.moved && position.distance(drag.start) < CLICK_RANGE {
+                    return None;
+                }
+                drag.moved = true;
                 let delta = position - drag.last;
                 let input = if drag.turning {
                     let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
@@ -159,6 +173,14 @@ impl MapView {
             }
             mouse::Event::ButtonReleased(mouse::Button::Left | mouse::Button::Right) => {
                 let drag = state.drag.take()?;
+                if !drag.moved {
+                    let input = if drag.turning {
+                        Input::PinDropped(drag.start)
+                    } else {
+                        Input::Clicked(drag.start)
+                    };
+                    return Some(Action::publish(input).and_capture());
+                }
                 let velocity = if drag.turning {
                     Vector::ZERO
                 } else {
@@ -284,12 +306,46 @@ mod tests {
         assert!(small.abs() < 0.1);
     }
 
+    /// Presses a button, moves the pointer and lets go. Returns the last input.
+    fn press(button: mouse::Button, to: Point) -> Option<Input> {
+        let view = MapView {
+            frame: None,
+            glass: GlassLayer::default(),
+        };
+        let mut state = State::default();
+        let bounds = Rectangle::with_size(Size::new(400.0, 300.0));
+        let from = Point::new(100.0, 100.0);
+        let events = [
+            (mouse::Event::ButtonPressed(button), from),
+            (mouse::Event::CursorMoved { position: to }, to),
+            (mouse::Event::ButtonReleased(button), to),
+        ];
+        let mut last = None;
+        for (event, at) in events {
+            let cursor = mouse::Cursor::Available(at);
+            last = view.pointer(&mut state, &event, bounds, cursor);
+        }
+        last.and_then(|action| action.into_inner().0)
+    }
+
+    #[test]
+    fn clicks_differ_from_drags() {
+        use mouse::Button::{Left, Right};
+        let (near, far) = (Point::new(102.0, 101.0), Point::new(150.0, 100.0));
+        assert!(matches!(press(Left, near), Some(Input::Clicked(_))));
+        assert!(matches!(press(Right, near), Some(Input::PinDropped(_))));
+        assert!(matches!(press(Left, far), Some(Input::Thrown(_))));
+        assert!(matches!(press(Right, far), Some(Input::Thrown(_))));
+    }
+
     #[test]
     fn only_recent_movement_throws_the_map() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let drag = Drag {
             turning: false,
+            start: Point::ORIGIN,
+            moved: true,
             last: Point::ORIGIN,
             recent: VecDeque::from([
                 (at(0), Point::ORIGIN),

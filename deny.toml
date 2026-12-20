@@ -21,7 +21,11 @@ allow = [
     "Zlib",
 ]
 # Used unmodified by `directories`. The licence only covers the crate's own files.
-exceptions = [{ allow = ["MPL-2.0"], crate = "option-ext" }]
+# The second one holds time zone borders from OpenStreetMap, which the readme credits.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["ODbL-1.0"], crate = "tzf-dist" },
+]
 
 [bans]
 multiple-versions = "allow"

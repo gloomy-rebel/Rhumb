@@ -1,14 +1,16 @@
 //! The state of the app and how it reacts to the user.
 
+use crate::finder::{self, Finder};
 use crate::map_view::Input;
 use crate::settings::{MapStyle, Settings, SettingsFile, View};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
-use iced::{Size, Subscription, Task, theme, time, window};
-use rhumb_geo::{Camera, Motion, TileId, Units, Viewport};
+use iced::{Size, Subscription, Task, event, theme, time, window};
+use rhumb_geo::{Camera, Motion, TileId, Units, Viewport, World};
 use rhumb_render::{Frame, Map, TileData};
+use rhumb_store::Library;
 use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
 use rhumb_ui::{GlassLayer, Tokens};
 use std::sync::Arc;
@@ -18,6 +20,8 @@ use tokio::runtime::Runtime;
 const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
 /// How long a new view has to wait before it is written to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
+/// How Rhumb introduces itself to the services it uses.
+const USER_AGENT: &str = concat!("Rhumb/", env!("CARGO_PKG_VERSION"));
 /// Input can arrive far more often than the screen is refreshed.
 const MIN_FRAME_TIME: Duration = Duration::from_millis(4);
 
@@ -30,7 +34,9 @@ pub enum Message {
     Retry,
     /// The map has come to rest and its view should be remembered.
     Save,
-    Key(keyboard::Event),
+    /// A key was pressed. The flag tells whether a text field already used it.
+    Key(keyboard::Event, bool),
+    Find(finder::Message),
     SystemTheme(theme::Mode),
     ZoomIn,
     ZoomOut,
@@ -66,8 +72,9 @@ pub struct App {
     pub popover: Option<Popover>,
     pub settings: Settings,
     pub units: Units,
-    viewport: Viewport,
-    motion: Motion,
+    pub finder: Finder,
+    pub viewport: Viewport,
+    pub motion: Motion,
     animating: bool,
     last_frame: Instant,
     system_is_dark: bool,
@@ -101,8 +108,16 @@ impl App {
             .ok();
         let config = SourceConfig {
             url: settings.map_service.clone(),
-            user_agent: concat!("Rhumb/", env!("CARGO_PKG_VERSION")).to_owned(),
+            user_agent: USER_AGENT.to_owned(),
         };
+        let library = match Library::open(&folders.data_dir().join("library.sqlite3")) {
+            Ok(library) => library,
+            Err(error) => {
+                tracing::error!(%error, "places will be forgotten when Rhumb closes");
+                Library::in_memory()?
+            }
+        };
+        let finder = Finder::new(&settings, USER_AGENT, &language, library)?;
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
             Source::new(config, cache)?,
@@ -124,6 +139,7 @@ impl App {
             glass: GlassLayer::default(),
             popover: None,
             units: Units::for_locale(&locale),
+            finder,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),
             animating: false,
@@ -148,15 +164,17 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let mut task = Task::none();
         match message {
-            Message::Map(input) => self.map_input(input),
+            Message::Map(input) => task = self.map_input(input),
+            Message::Find(message) => task = self.find(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::Tick | Message::Retry => {}
             Message::Save => {
                 self.save();
                 return Task::none();
             }
-            Message::Key(event) => self.key(&event),
+            Message::Key(event, used) => task = self.key(&event, used),
             Message::SystemTheme(mode) => {
                 self.system_is_dark = mode == theme::Mode::Dark;
                 self.apply_style();
@@ -172,11 +190,7 @@ impl App {
                 self.apply_style();
                 self.save();
             }
-            Message::OpenLink(url) => {
-                if let Err(error) = open::that_detached(url) {
-                    tracing::warn!(%error, url, "could not open the browser");
-                }
-            }
+            Message::OpenLink(url) => self.open_page(url),
             Message::Window(action) => return window_action(action),
             Message::CloseRequested(id) => {
                 self.save();
@@ -184,11 +198,28 @@ impl App {
             }
         }
         self.refresh();
-        Task::none()
+        task
     }
 
-    fn map_input(&mut self, input: Input) {
+    /// Opens a web page in the browser.
+    pub fn open_page(&self, url: &str) {
+        // Addresses can come from the map data, so nothing but web pages is let through.
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            tracing::warn!(url, "not a web page");
+        } else if let Err(error) = open::that_detached(url) {
+            tracing::warn!(%error, url, "could not open the browser");
+        }
+    }
+
+    fn map_input(&mut self, input: Input) -> Task<Message> {
         match input {
+            Input::Clicked(at) => return self.clicked(at.x, at.y),
+            Input::PinDropped(at) => {
+                let at = (at.x.into(), at.y.into()).into();
+                let world = self.camera.screen_to_world(at, self.viewport);
+                let world = World::new(world.x.rem_euclid(1.0), world.y);
+                return self.drop_pin(world.to_lon_lat());
+            }
             Input::Resized(Size { width, height }) => {
                 self.viewport = Viewport::new(f64::from(width), f64::from(height));
                 self.camera.constrain(self.viewport);
@@ -216,12 +247,34 @@ impl App {
                 self.motion.zoom_by(&self.camera, levels.into(), anchor);
             }
         }
+        Task::none()
     }
 
-    fn key(&mut self, event: &keyboard::Event) {
+    fn key(&mut self, event: &keyboard::Event, used: bool) -> Task<Message> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-            return;
+            return Task::none();
         };
+        match key.as_ref() {
+            Key::Named(key::Named::Escape) => {
+                if self.popover.take().is_some() {
+                    return Task::none();
+                }
+                return self.find(finder::Message::Back);
+            }
+            Key::Character("k") if modifiers.command() => {
+                return self.find(finder::Message::Open);
+            }
+            // Everything else belongs to the text field while it is in use.
+            _ if used => return Task::none(),
+            Key::Character("/") => return self.find(finder::Message::Open),
+            Key::Named(key::Named::ArrowDown) if self.finder_has_rows() => {
+                return self.find(finder::Message::Highlight(1));
+            }
+            Key::Named(key::Named::ArrowUp) if self.finder_has_rows() => {
+                return self.find(finder::Message::Highlight(-1));
+            }
+            _ => {}
+        }
         let turn = std::f64::consts::PI / 12.0;
         let mut pan = |x: f64, y: f64| {
             // A throw of this speed glides for about a fifth of a screen.
@@ -244,12 +297,12 @@ impl App {
             Key::Named(key::Named::ArrowRight) => pan(-1.0, 0.0),
             Key::Named(key::Named::ArrowUp) => pan(0.0, 1.0),
             Key::Named(key::Named::ArrowDown) => pan(0.0, -1.0),
-            Key::Named(key::Named::Escape) => self.popover = None,
             Key::Character("+" | "=") => self.zoom(1.0),
             Key::Character("-" | "_") => self.zoom(-1.0),
             Key::Character("n") if modifiers.is_empty() => self.motion.turn_to(0.0),
             _ => {}
         }
+        Task::none()
     }
 
     fn zoom(&mut self, levels: f64) {
@@ -303,7 +356,12 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut active = vec![
-            keyboard::listen().map(Message::Key),
+            event::listen_with(|event, status, _| match event {
+                iced::Event::Keyboard(event @ keyboard::Event::KeyPressed { .. }) => {
+                    Some(Message::Key(event, status == event::Status::Captured))
+                }
+                _ => None,
+            }),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::close_requests().map(Message::CloseRequested),
         ];

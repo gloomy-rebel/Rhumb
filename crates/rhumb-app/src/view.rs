@@ -14,15 +14,15 @@ use rhumb_render::Theme;
 use rhumb_ui::icon::{Icon, compass};
 use rhumb_ui::{Tokens, glass, icon_button, list_button, text_button, tip};
 
-const MARGIN: f32 = 14.0;
+pub const MARGIN: f32 = 14.0;
 const CONTROL: f32 = 40.0;
 const RADIUS: f32 = 13.0;
 const TITLE_BAR: f32 = 38.0;
 
 /// Windows and Linux windows have no native title bar, so the app draws its own controls.
-const OWN_WINDOW_CONTROLS: bool = cfg!(not(target_os = "macos"));
+pub const OWN_WINDOW_CONTROLS: bool = cfg!(not(target_os = "macos"));
 
-const SEMIBOLD: Font = Font {
+pub const SEMIBOLD: Font = Font {
     weight: font::Weight::Semibold,
     ..Font::with_name(rhumb_ui::FONT_NAME)
 };
@@ -42,7 +42,11 @@ impl App {
             layers = layers.push(self.offline_notice());
         }
         if OWN_WINDOW_CONTROLS {
-            layers = layers.push(self.title_bar()).push(resize_edges());
+            layers = layers.push(self.title_bar());
+        }
+        layers = layers.push(self.finder_view());
+        if OWN_WINDOW_CONTROLS {
+            layers = layers.push(resize_edges());
         }
         layers.into()
     }
@@ -167,11 +171,14 @@ impl App {
             ),
             link("OpenMapTiles", "https://www.openmaptiles.org/"),
             link("OpenFreeMap", "https://openfreemap.org/"),
+            link("Photon search by komoot", "https://photon.komoot.io/"),
+            link("Overpass API", "https://overpass-api.de/"),
+            link("Wikipedia and Wikidata", "https://www.wikipedia.org/"),
             link("Inter typeface", "https://rsms.me/inter/"),
         ];
         let content = column![
             heading(concat!("Rhumb ", env!("CARGO_PKG_VERSION")), tokens),
-            container(note("Map data, design and type by:")).padding([0, 9]),
+            container(note("Map, search, place details and type by:")).padding([0, 9]),
             container(links).padding([0, 2]),
         ]
         .spacing(5);
@@ -220,7 +227,7 @@ fn heading<'a>(label: &'a str, tokens: Tokens) -> Element<'a, Message> {
         .into()
 }
 
-fn separator<'a>(tokens: Tokens) -> Element<'a, Message> {
+pub fn separator<'a>(tokens: Tokens) -> Element<'a, Message> {
     rule::horizontal(1)
         .style(move |_| rule::Style {
             color: tokens.separator,

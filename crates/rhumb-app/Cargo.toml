@@ -14,10 +14,13 @@ workspace = true
 [dependencies]
 rhumb-geo.workspace = true
 rhumb-render.workspace = true
+rhumb-services.workspace = true
+rhumb-store.workspace = true
 rhumb-tiles.workspace = true
 rhumb-ui.workspace = true
 anyhow.workspace = true
 directories.workspace = true
+glam.workspace = true
 iced.workspace = true
 open.workspace = true
 serde.workspace = true

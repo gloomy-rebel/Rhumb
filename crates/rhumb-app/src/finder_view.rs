@@ -1,0 +1,472 @@
+//! The command bar with its lists and the place card.
+
+use crate::app::{App, Message as AppMessage};
+use crate::finder::{Card, FIELD, List, Lookup, Message, Origin, PANEL};
+use crate::view::{MARGIN, OWN_WINDOW_CONTROLS, SEMIBOLD, separator};
+use iced::widget::{
+    button, column, container, image, row, scrollable, space, text, text::Wrapping, text_input,
+};
+use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, Font, Padding, Shrink};
+use rhumb_geo::plus_code;
+use rhumb_services::{Article, Facts, Hours, Place, Status};
+use rhumb_ui::icon::Icon;
+use rhumb_ui::{Tokens, glass, icon_button, list_button, text_button};
+
+const BAR: f32 = 44.0;
+/// Space for the window's own buttons on macOS.
+const TOP: f32 = if OWN_WINDOW_CONTROLS { MARGIN } else { 40.0 };
+const INSET: f32 = 14.0;
+
+impl App {
+    pub fn finder_view(&self) -> Element<'_, AppMessage> {
+        let tokens = self.tokens();
+        let body = match &self.finder.card {
+            Some(card) => Some(self.card(card)),
+            None => self.list(),
+        };
+        let mut panel = column![self.bar()];
+        if let Some(body) = body {
+            // The bar, both margins and the scale bar below stay visible.
+            let room = self.viewport.height as f32 - TOP - BAR - 80.0;
+            let body = scrollable(body)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(5)
+                        .scroller_width(5)
+                        .margin(3),
+                ))
+                .style(move |theme, status| scroll_style(theme, status, tokens))
+                .width(Fill);
+            panel = panel
+                .push(container(separator(tokens)).padding([0.0, INSET]))
+                .push(container(body).max_height(room.max(120.0)));
+        }
+        let width = PANEL as f32 - MARGIN;
+        container(glass(&self.glass, 16.0, container(panel).width(width)))
+            .padding(Padding::default().top(TOP).left(MARGIN))
+            .into()
+    }
+
+    fn bar(&self) -> Element<'_, AppMessage> {
+        let tokens = self.tokens();
+        let finder = &self.finder;
+        let has_results = matches!(finder.list, List::Results(_));
+        let start: Element<_> = if finder.card.is_some() && has_results {
+            icon_button(Icon::Back, 32.0, tokens, Message::Back.into())
+        } else {
+            container(Icon::Search.view(17.0, tokens.muted))
+                .center(32)
+                .into()
+        };
+        let field: Element<_> = if finder.is_open {
+            text_input("Search for a place or address", &finder.query)
+                .id(FIELD)
+                .size(14)
+                .padding([6, 2])
+                .on_input(|query| Message::Typed(query).into())
+                .on_submit(Message::Submit.into())
+                .style(move |_, _| text_input::Style {
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border::default(),
+                    icon: tokens.muted,
+                    placeholder: tokens.muted,
+                    value: tokens.text,
+                    selection: tokens.accent.scale_alpha(0.28),
+                })
+                .into()
+        } else {
+            let (label, color) = if finder.query.is_empty() {
+                ("Search for a place or address", tokens.muted)
+            } else {
+                (finder.query.as_str(), tokens.text)
+            };
+            button(line(text(label).size(14).color(color)))
+                .padding([6, 2])
+                .width(Fill)
+                .style(|_, _| button::Style::default())
+                .on_press(Message::Open.into())
+                .into()
+        };
+        let in_use = finder.is_open || finder.card.is_some() || !finder.query.is_empty();
+        let end: Element<_> = if in_use {
+            icon_button(Icon::Close, 30.0, tokens, Message::Clear.into())
+        } else {
+            let key = if cfg!(target_os = "macos") {
+                "⌘K"
+            } else {
+                "Ctrl K"
+            };
+            container(text(key).size(11).color(tokens.muted))
+                .padding([0, 8])
+                .into()
+        };
+        row![start, field, end]
+            .spacing(4)
+            .padding([0, 7])
+            .height(BAR)
+            .align_y(Center)
+            .into()
+    }
+
+    fn list(&self) -> Option<Element<'_, AppMessage>> {
+        let tokens = self.tokens();
+        let finder = &self.finder;
+        let is_highlighted = |index| finder.highlighted == Some(index);
+        let mut rows = column![].spacing(1);
+        match &finder.list {
+            List::Empty => return None,
+            List::Suggestions(items) if items.is_empty() && finder.query.trim().is_empty() => {
+                return None;
+            }
+            List::Suggestions(items) => {
+                if finder.query.trim().is_empty() {
+                    let clear = text_button(
+                        "Clear",
+                        12.0,
+                        tokens.accent,
+                        tokens,
+                        Message::ClearRecent.into(),
+                    );
+                    let title = text("Recent").size(12).font(SEMIBOLD).color(tokens.muted);
+                    rows = rows.push(
+                        row![title, space().width(Fill), clear]
+                            .align_y(Center)
+                            .padding(Padding::default().left(9).right(2)),
+                    );
+                }
+                for (index, item) in items.iter().enumerate() {
+                    let icon = match item.source {
+                        Origin::Recent => Icon::Recent,
+                        Origin::Position => Icon::Grid,
+                        Origin::Map { .. } => Icon::Pin,
+                    };
+                    rows = rows.push(place_row(
+                        icon,
+                        &item.place,
+                        tokens,
+                        is_highlighted(index),
+                        index,
+                    ));
+                }
+                let query = finder.query.trim();
+                if !query.is_empty() {
+                    let label = format!("Search for “{query}”");
+                    let content = row![
+                        Icon::Search.view(18.0, tokens.accent),
+                        line(text(label).size(13).color(tokens.accent)),
+                        text("↵").size(13).color(tokens.muted),
+                    ]
+                    .spacing(11)
+                    .align_y(Center);
+                    let row = items.len();
+                    rows = rows.push(highlight(
+                        list_button(content, tokens, Message::Choose(row).into()),
+                        is_highlighted(row),
+                        tokens,
+                    ));
+                }
+            }
+            List::Searching => rows = rows.push(note("Searching…", tokens)),
+            List::Problem(problem) => rows = rows.push(note(problem, tokens)),
+            List::Results(places) => {
+                for (index, place) in places.iter().enumerate() {
+                    rows = rows.push(place_row(
+                        Icon::Pin,
+                        place,
+                        tokens,
+                        is_highlighted(index),
+                        index,
+                    ));
+                }
+            }
+        }
+        Some(rows.padding(6).into())
+    }
+
+    fn card<'a>(&'a self, card: &'a Card) -> Element<'a, AppMessage> {
+        let tokens = self.tokens();
+        let place = &card.place;
+        let mut content = column![].spacing(12);
+        if let Some(photo) = &card.photo {
+            content = content.push(
+                image(photo.clone())
+                    .width(Fill)
+                    .height(164)
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(10),
+            );
+        }
+
+        let mut title = column![text(&place.name).size(19).font(SEMIBOLD).color(tokens.text)];
+        let subtitle = match &*place.address.city {
+            _ if place.name == place.kind => place.address.city.clone(),
+            "" => place.kind.clone(),
+            city if city == place.name => place.kind.clone(),
+            city => format!("{} in {city}", place.kind),
+        };
+        if !subtitle.is_empty() {
+            title = title.push(text(subtitle).size(13).color(tokens.muted));
+        }
+        content = content.push(title.spacing(3));
+        let mut sections = column![container(content).padding(Padding::new(INSET).bottom(6))];
+
+        // Rows have their own margin, so they need less space around them.
+        if let Some(hours) = &card.hours {
+            let hours = opening_hours(hours, card.shows_week, tokens);
+            sections = sections.push(container(hours).padding([0, 5]));
+        }
+        if let Lookup::Done(article) = &card.article {
+            let summary = container(summary(article, tokens));
+            sections = sections.push(summary.padding(Padding::new(INSET).top(6).bottom(6)));
+        }
+
+        let mut rows = column![].spacing(1);
+        for detail in self.details(place, &card.facts) {
+            rows = rows.push(detail);
+        }
+        let status = match &card.facts {
+            Lookup::Pending => Some("Looking up details…"),
+            Lookup::Failed => Some("Opening hours and website can't be loaded right now."),
+            Lookup::Missing | Lookup::Done(_) => None,
+        };
+        if let Some(status) = status {
+            rows = rows.push(note(status, tokens));
+        }
+        sections
+            .push(container(rows).padding(Padding::new(5.0).top(0)))
+            .into()
+    }
+
+    /// The rows with facts that can be copied or opened.
+    fn details<'a>(&'a self, place: &Place, facts: &Lookup<Facts>) -> Vec<Element<'a, AppMessage>> {
+        let tokens = self.tokens();
+        let copy = |icon, what: &'static str, shown: String, copied: String| {
+            let is_copied = self.finder.copied == Some(what);
+            let hint = if is_copied { "Copied" } else { what };
+            let color = if is_copied {
+                tokens.accent
+            } else {
+                tokens.muted
+            };
+            detail_row(
+                icon,
+                shown,
+                hint.to_owned(),
+                color,
+                tokens,
+                Message::Copy(what, copied),
+            )
+        };
+        let mut rows = Vec::new();
+        let lines = place.address.lines();
+        if !lines.is_empty() {
+            rows.push(copy(
+                Icon::Home,
+                "Address",
+                lines.join("\n"),
+                lines.join("\n"),
+            ));
+        }
+        if let Lookup::Done(facts) = facts {
+            if let Some(website) = &facts.website {
+                let shown = website
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_start_matches("www.")
+                    .split(['/', '?'])
+                    .next()
+                    .unwrap_or_default();
+                rows.push(detail_row(
+                    Icon::Globe,
+                    shown.to_owned(),
+                    "Website".to_owned(),
+                    tokens.muted,
+                    tokens,
+                    Message::OpenPage(website.clone()),
+                ));
+            }
+            if let Some(phone) = &facts.phone {
+                rows.push(copy(Icon::Phone, "Phone", phone.clone(), phone.clone()));
+            }
+        }
+        let position = place.position.to_degrees_text();
+        rows.push(copy(Icon::Pin, "Coordinates", position.clone(), position));
+        let code = plus_code(place.position);
+        rows.push(copy(Icon::Grid, "Plus Code", code.clone(), code));
+        rows.push(copy(
+            Icon::Link,
+            "Link to share",
+            "Copy link".to_owned(),
+            place.link(),
+        ));
+        rows.push(copy(
+            Icon::Copy,
+            "For other map apps",
+            "Copy geo address".to_owned(),
+            place.position.to_geo_uri(),
+        ));
+        rows
+    }
+}
+
+fn detail_row<'a>(
+    icon: Icon,
+    shown: String,
+    hint: String,
+    hint_color: Color,
+    tokens: Tokens,
+    message: Message,
+) -> Element<'a, AppMessage> {
+    let content = row![
+        icon.view(18.0, tokens.muted),
+        column![
+            text(shown).size(13).color(tokens.text),
+            text(hint).size(11).color(hint_color),
+        ]
+        .spacing(1)
+        .width(Fill),
+    ]
+    .spacing(11)
+    .align_y(Center);
+    list_button(content, tokens, message.into())
+}
+
+fn opening_hours<'a>(
+    hours: &'a Hours,
+    shows_week: bool,
+    tokens: Tokens,
+) -> Element<'a, AppMessage> {
+    let with = |start: &str, time: &Option<String>, link: &str| match time {
+        Some(time) => format!("{start} · {link} {time}"),
+        None => start.to_owned(),
+    };
+    let (label, color) = match &hours.status {
+        Status::AlwaysOpen => ("Always open".to_owned(), tokens.positive),
+        Status::Open(until) => (with("Open", until, "closes"), tokens.positive),
+        Status::Closed(until) => (with("Closed", until, "opens"), tokens.negative),
+        Status::Unclear => ("Hours may vary".to_owned(), tokens.muted),
+    };
+    let arrow = if shows_week { Icon::Up } else { Icon::Down };
+    let head = row![
+        Icon::Clock.view(17.0, color),
+        text(label).size(13).font(SEMIBOLD).color(color).width(Fill),
+        arrow.view(15.0, tokens.muted),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    let head = list_button(head, tokens, Message::ToggleHours.into());
+    if !shows_week {
+        return head;
+    }
+    let days = hours.week.iter().map(|day| {
+        row![
+            text(day.name).size(12).color(tokens.muted).width(92),
+            text(&day.hours).size(12).color(tokens.text).width(Fill),
+        ]
+        .into()
+    });
+    let days = column(days)
+        .spacing(4)
+        .padding(Padding::default().left(36).right(9));
+    column![head, days].spacing(4).into()
+}
+
+fn summary(article: &Article, tokens: Tokens) -> Element<'_, AppMessage> {
+    let link = |label, page: &str| {
+        button(text(label).size(11.5).color(tokens.accent))
+            .padding([3, 0])
+            .style(|_, _| button::Style::default())
+            .on_press(Message::OpenPage(page.to_owned()).into())
+    };
+    let mut links = row![link("Wikipedia, CC BY-SA", &article.url)].spacing(14);
+    if let Some(page) = &article.photo_page {
+        links = links.push(link("Photo credit", page));
+    }
+    column![
+        text(&article.extract)
+            .size(12.5)
+            .line_height(1.45)
+            .color(tokens.text),
+        links,
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn place_row<'a>(
+    icon: Icon,
+    place: &'a Place,
+    tokens: Tokens,
+    highlighted: bool,
+    index: usize,
+) -> Element<'a, AppMessage> {
+    let summary = place.summary();
+    let detail = match (place.kind.is_empty(), summary.is_empty()) {
+        (false, false) => format!("{} · {summary}", place.kind),
+        (false, true) => place.kind.clone(),
+        _ => summary,
+    };
+    let content = row![
+        icon.view(18.0, tokens.muted),
+        column![
+            line(text(&place.name).size(13).color(tokens.text)),
+            line(text(detail).size(11.5).color(tokens.muted)),
+        ]
+        .spacing(2),
+    ]
+    .spacing(11)
+    .align_y(Center);
+    let row = list_button(content, tokens, Message::Choose(index).into());
+    highlight(row, highlighted, tokens)
+}
+
+fn highlight<'a>(
+    content: Element<'a, AppMessage>,
+    highlighted: bool,
+    tokens: Tokens,
+) -> Element<'a, AppMessage> {
+    container(content)
+        .style(move |_| {
+            let style = container::Style::default().border(Border::default().rounded(10));
+            if highlighted {
+                style.background(tokens.hover)
+            } else {
+                style
+            }
+        })
+        .into()
+}
+
+/// Cuts off text that is too long for one line.
+fn line<'a>(text: iced::widget::Text<'a>) -> Element<'a, AppMessage> {
+    container(text.wrapping(Wrapping::None))
+        .width(Fill)
+        .height(Shrink)
+        .clip(true)
+        .into()
+}
+
+fn note(content: &str, tokens: Tokens) -> Element<'_, AppMessage> {
+    container(
+        text(content)
+            .size(12.5)
+            .font(Font::with_name(rhumb_ui::FONT_NAME))
+            .color(tokens.muted),
+    )
+    .padding([8, 9])
+    .into()
+}
+
+fn scroll_style(
+    theme: &iced::Theme,
+    status: scrollable::Status,
+    tokens: Tokens,
+) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+        rail.background = None;
+        rail.scroller.background = Background::Color(tokens.muted.scale_alpha(0.45));
+        rail.scroller.border = Border::default().rounded(3);
+    }
+    style
+}

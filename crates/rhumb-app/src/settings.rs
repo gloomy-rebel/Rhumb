@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 /// Address of the default map service.
 const MAP_SERVICE: &str = "https://tiles.openfreemap.org/planet";
+const SEARCH_SERVICE: &str = "https://photon.komoot.io";
+const DETAILS_SERVICE: &str = "https://overpass-api.de/api/interpreter";
+const WIKIPEDIA: &str = "https://{language}.wikipedia.org";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +18,16 @@ pub struct Settings {
     pub style: MapStyle,
     /// TileJSON address of a vector tile service that follows the OpenMapTiles schema.
     pub map_service: String,
+    /// Address of a Photon server. Like the two below, it is turned off when empty.
+    pub search_service: String,
+    /// Address of an Overpass server, for opening hours and websites.
+    pub details_service: String,
+    pub wikipedia: String,
+    /// Asks the search service while typing. Public servers do not want that, so only turn
+    /// it on with a server of your own.
+    pub search_while_typing: bool,
+    /// Remembers the places that were opened.
+    pub keep_recent: bool,
     /// Skips animations.
     pub reduce_motion: bool,
     pub view: View,
@@ -69,6 +82,11 @@ impl Default for Settings {
         Self {
             style: MapStyle::default(),
             map_service: MAP_SERVICE.to_owned(),
+            search_service: SEARCH_SERVICE.to_owned(),
+            details_service: DETAILS_SERVICE.to_owned(),
+            wikipedia: WIKIPEDIA.to_owned(),
+            search_while_typing: false,
+            keep_recent: true,
             reduce_motion: false,
             view: View::default(),
         }

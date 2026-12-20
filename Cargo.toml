@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/rhumb-app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -15,6 +15,8 @@ publish = false
 rhumb-geo = { path = "crates/rhumb-geo" }
 rhumb-tiles = { path = "crates/rhumb-tiles" }
 rhumb-render = { path = "crates/rhumb-render" }
+rhumb-services = { path = "crates/rhumb-services" }
+rhumb-store = { path = "crates/rhumb-store" }
 rhumb-ui = { path = "crates/rhumb-ui" }
 
 anyhow = "1.0"
@@ -24,11 +26,13 @@ directories = "6.0"
 etagere = "0.3"
 flate2 = "1.1"
 glam = "0.34"
-iced = { version = "0.14", features = ["advanced", "svg", "tokio", "wgpu"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+iced = { version = "0.14", features = ["advanced", "image-without-codecs", "svg", "tokio", "wgpu"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jiff = "1.1"
 lru = "0.19"
 lyon = "1.0"
 open = "5.4"
+opening-hours = { version = "2.1", features = ["auto-country", "auto-timezone"] }
 proptest = "1.12"
 reqwest = "0.13"
 resvg = { version = "0.51", default-features = false }
@@ -42,6 +46,7 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "macr
 toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 # Must stay on the version iced uses.
 wgpu = "27"
 wiremock = "0.6"
