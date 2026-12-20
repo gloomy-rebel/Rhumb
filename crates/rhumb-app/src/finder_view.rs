@@ -1,30 +1,36 @@
 //! The command bar with its lists and the place card.
 
 use crate::app::{App, Message as AppMessage};
+use crate::directions;
 use crate::finder::{Card, FIELD, List, Lookup, Message, Origin, PANEL};
 use crate::view::{MARGIN, OWN_WINDOW_CONTROLS, SEMIBOLD, separator};
 use iced::widget::{
     button, column, container, image, row, scrollable, space, text, text::Wrapping, text_input,
+    tooltip,
 };
 use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, Font, Padding, Shrink};
 use rhumb_geo::plus_code;
 use rhumb_services::{Article, Facts, Hours, Place, Status};
 use rhumb_ui::icon::Icon;
-use rhumb_ui::{Tokens, glass, icon_button, list_button, text_button};
+use rhumb_ui::{Tokens, glass, icon_button, list_button, text_button, tip};
 
-const BAR: f32 = 44.0;
+pub const BAR: f32 = 44.0;
 /// Space for the window's own buttons on macOS.
 const TOP: f32 = if OWN_WINDOW_CONTROLS { MARGIN } else { 40.0 };
-const INSET: f32 = 14.0;
+pub const INSET: f32 = 14.0;
 
 impl App {
     pub fn finder_view(&self) -> Element<'_, AppMessage> {
         let tokens = self.tokens();
-        let body = match &self.finder.card {
-            Some(card) => Some(self.card(card)),
-            None => self.list(),
+        let (bar, body) = match (&self.directions, &self.finder.card) {
+            (Some(directions), _) => {
+                let (bar, body) = self.directions_view(directions);
+                (bar, Some(body))
+            }
+            (None, Some(card)) => (self.bar(), Some(self.card(card))),
+            (None, None) => (self.bar(), self.list()),
         };
-        let mut panel = column![self.bar()];
+        let mut panel = column![bar];
         if let Some(body) = body {
             // The bar, both margins and the scale bar below stay visible.
             let room = self.viewport.height as f32 - TOP - BAR - 80.0;
@@ -65,14 +71,7 @@ impl App {
                 .padding([6, 2])
                 .on_input(|query| Message::Typed(query).into())
                 .on_submit(Message::Submit.into())
-                .style(move |_, _| text_input::Style {
-                    background: Background::Color(Color::TRANSPARENT),
-                    border: Border::default(),
-                    icon: tokens.muted,
-                    placeholder: tokens.muted,
-                    value: tokens.text,
-                    selection: tokens.accent.scale_alpha(0.28),
-                })
+                .style(field_style(tokens))
                 .into()
         } else {
             let (label, color) = if finder.query.is_empty() {
@@ -96,9 +95,18 @@ impl App {
             } else {
                 "Ctrl K"
             };
-            container(text(key).size(11).color(tokens.muted))
-                .padding([0, 8])
-                .into()
+            let open = directions::Message::Open.into();
+            row![
+                text(key).size(11).color(tokens.muted),
+                tip(
+                    icon_button(Icon::Directions, 32.0, tokens, open),
+                    "Directions",
+                    tooltip::Position::Bottom,
+                ),
+            ]
+            .spacing(4)
+            .align_y(Center)
+            .into()
         };
         row![start, field, end]
             .spacing(4)
@@ -109,78 +117,15 @@ impl App {
     }
 
     fn list(&self) -> Option<Element<'_, AppMessage>> {
-        let tokens = self.tokens();
         let finder = &self.finder;
-        let is_highlighted = |index| finder.highlighted == Some(index);
-        let mut rows = column![].spacing(1);
-        match &finder.list {
-            List::Empty => return None,
-            List::Suggestions(items) if items.is_empty() && finder.query.trim().is_empty() => {
-                return None;
-            }
-            List::Suggestions(items) => {
-                if finder.query.trim().is_empty() {
-                    let clear = text_button(
-                        "Clear",
-                        12.0,
-                        tokens.accent,
-                        tokens,
-                        Message::ClearRecent.into(),
-                    );
-                    let title = text("Recent").size(12).font(SEMIBOLD).color(tokens.muted);
-                    rows = rows.push(
-                        row![title, space().width(Fill), clear]
-                            .align_y(Center)
-                            .padding(Padding::default().left(9).right(2)),
-                    );
-                }
-                for (index, item) in items.iter().enumerate() {
-                    let icon = match item.source {
-                        Origin::Recent => Icon::Recent,
-                        Origin::Position => Icon::Grid,
-                        Origin::Map { .. } => Icon::Pin,
-                    };
-                    rows = rows.push(place_row(
-                        icon,
-                        &item.place,
-                        tokens,
-                        is_highlighted(index),
-                        index,
-                    ));
-                }
-                let query = finder.query.trim();
-                if !query.is_empty() {
-                    let label = format!("Search for “{query}”");
-                    let content = row![
-                        Icon::Search.view(18.0, tokens.accent),
-                        line(text(label).size(13).color(tokens.accent)),
-                        text("↵").size(13).color(tokens.muted),
-                    ]
-                    .spacing(11)
-                    .align_y(Center);
-                    let row = items.len();
-                    rows = rows.push(highlight(
-                        list_button(content, tokens, Message::Choose(row).into()),
-                        is_highlighted(row),
-                        tokens,
-                    ));
-                }
-            }
-            List::Searching => rows = rows.push(note("Searching…", tokens)),
-            List::Problem(problem) => rows = rows.push(note(problem, tokens)),
-            List::Results(places) => {
-                for (index, place) in places.iter().enumerate() {
-                    rows = rows.push(place_row(
-                        Icon::Pin,
-                        place,
-                        tokens,
-                        is_highlighted(index),
-                        index,
-                    ));
-                }
-            }
-        }
-        Some(rows.padding(6).into())
+        list_rows(
+            &finder.list,
+            &finder.query,
+            finder.highlighted,
+            self.tokens(),
+            |row| Message::Choose(row).into(),
+            Some(Message::ClearRecent.into()),
+        )
     }
 
     fn card<'a>(&'a self, card: &'a Card) -> Element<'a, AppMessage> {
@@ -209,6 +154,8 @@ impl App {
         }
         content = content.push(title.spacing(3));
         let mut sections = column![container(content).padding(Padding::new(INSET).bottom(6))];
+
+        sections = sections.push(container(directions_button()).padding([4.0, INSET]));
 
         // Rows have their own margin, so they need less space around them.
         if let Some(hours) = &card.hours {
@@ -309,6 +256,125 @@ impl App {
     }
 }
 
+/// A list with everything that can be chosen, or nothing if it would be empty.
+pub fn list_rows<'a>(
+    list: &'a List,
+    query: &'a str,
+    highlighted: Option<usize>,
+    tokens: Tokens,
+    choose: fn(usize) -> AppMessage,
+    clear: Option<AppMessage>,
+) -> Option<Element<'a, AppMessage>> {
+    let is_highlighted = |index| highlighted == Some(index);
+    let mut rows = column![].spacing(1);
+    match list {
+        List::Empty => return None,
+        List::Suggestions(items) if items.is_empty() && query.trim().is_empty() => {
+            return None;
+        }
+        List::Suggestions(items) => {
+            if query.trim().is_empty() {
+                let title = text("Recent").size(12).font(SEMIBOLD).color(tokens.muted);
+                let mut heading = row![title, space().width(Fill)]
+                    .align_y(Center)
+                    .padding(Padding::default().left(9).right(2));
+                if let Some(clear) = clear {
+                    let accent = tokens.accent;
+                    heading = heading.push(text_button("Clear", 12.0, accent, tokens, clear));
+                }
+                rows = rows.push(heading);
+            }
+            for (index, item) in items.iter().enumerate() {
+                let icon = match item.source {
+                    Origin::Recent => Icon::Recent,
+                    Origin::Position => Icon::Grid,
+                    Origin::Map { .. } => Icon::Pin,
+                };
+                rows = rows.push(place_row(
+                    icon,
+                    &item.place,
+                    tokens,
+                    is_highlighted(index),
+                    choose(index),
+                ));
+            }
+            let query = query.trim();
+            if !query.is_empty() {
+                let label = format!("Search for “{query}”");
+                let content = row![
+                    Icon::Search.view(18.0, tokens.accent),
+                    line(text(label).size(13).color(tokens.accent)),
+                    text("↵").size(13).color(tokens.muted),
+                ]
+                .spacing(11)
+                .align_y(Center);
+                let row = items.len();
+                rows = rows.push(highlight(
+                    list_button(content, tokens, choose(row)),
+                    is_highlighted(row),
+                    tokens,
+                ));
+            }
+        }
+        List::Searching => rows = rows.push(note("Searching…", tokens)),
+        List::Problem(problem) => rows = rows.push(note(problem, tokens)),
+        List::Results(places) => {
+            for (index, place) in places.iter().enumerate() {
+                rows = rows.push(place_row(
+                    Icon::Pin,
+                    place,
+                    tokens,
+                    is_highlighted(index),
+                    choose(index),
+                ));
+            }
+        }
+    }
+    Some(rows.padding(6).into())
+}
+
+/// A text field without a frame of its own.
+pub fn field_style(
+    tokens: Tokens,
+) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: tokens.muted,
+        placeholder: tokens.muted,
+        value: tokens.text,
+        selection: tokens.accent.scale_alpha(0.28),
+    }
+}
+
+/// The button that plans a way to the open place.
+fn directions_button<'a>() -> Element<'a, AppMessage> {
+    let content = row![
+        Icon::Directions.view(17.0, Color::WHITE),
+        text("Directions")
+            .size(13)
+            .font(SEMIBOLD)
+            .color(Color::WHITE),
+    ];
+    button(content.spacing(7).align_y(Center))
+        .padding([7, 13])
+        .style(|_, status| {
+            // The same in all styles, as white text needs a dark background.
+            let color = match status {
+                button::Status::Hovered => Color::from_rgb8(0x42, 0x3c, 0xbd),
+                button::Status::Pressed => Color::from_rgb8(0x38, 0x33, 0xa3),
+                _ => Tokens::LIGHT.accent,
+            };
+            button::Style {
+                background: Some(Background::Color(color)),
+                border: Border::default().rounded(10),
+                ..button::Style::default()
+            }
+        })
+        .on_press(directions::Message::Open.into())
+        .into()
+}
+
 fn detail_row<'a>(
     icon: Icon,
     shown: String,
@@ -398,7 +464,7 @@ fn place_row<'a>(
     place: &'a Place,
     tokens: Tokens,
     highlighted: bool,
-    index: usize,
+    message: AppMessage,
 ) -> Element<'a, AppMessage> {
     let summary = place.summary();
     let detail = match (place.kind.is_empty(), summary.is_empty()) {
@@ -416,11 +482,11 @@ fn place_row<'a>(
     ]
     .spacing(11)
     .align_y(Center);
-    let row = list_button(content, tokens, Message::Choose(index).into());
+    let row = list_button(content, tokens, message);
     highlight(row, highlighted, tokens)
 }
 
-fn highlight<'a>(
+pub fn highlight<'a>(
     content: Element<'a, AppMessage>,
     highlighted: bool,
     tokens: Tokens,
@@ -438,7 +504,7 @@ fn highlight<'a>(
 }
 
 /// Cuts off text that is too long for one line.
-fn line<'a>(text: iced::widget::Text<'a>) -> Element<'a, AppMessage> {
+pub fn line<'a>(text: iced::widget::Text<'a>) -> Element<'a, AppMessage> {
     container(text.wrapping(Wrapping::None))
         .width(Fill)
         .height(Shrink)
@@ -446,7 +512,7 @@ fn line<'a>(text: iced::widget::Text<'a>) -> Element<'a, AppMessage> {
         .into()
 }
 
-fn note(content: &str, tokens: Tokens) -> Element<'_, AppMessage> {
+pub fn note(content: &str, tokens: Tokens) -> Element<'_, AppMessage> {
     container(
         text(content)
             .size(12.5)

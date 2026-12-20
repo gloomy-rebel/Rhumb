@@ -6,7 +6,7 @@ use iced::widget::{image, operation};
 use iced::{Task, clipboard};
 use rhumb_geo::{Camera, LonLat, World, parse_position};
 use rhumb_render::{Hit, MapPlace, Pin};
-use rhumb_services::{Article, Error, Facts, Hours, Overpass, Photon, Place, Wikipedia};
+use rhumb_services::{Article, Error, Facts, Hours, Overpass, Photon, Place, Valhalla, Wikipedia};
 use rhumb_store::Library;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +57,7 @@ pub struct Finder {
     /// Answers to earlier searches and cards are ignored.
     search: u64,
     opened: u64,
-    services: Arc<Services>,
+    pub services: Arc<Services>,
     library: Library,
 }
 
@@ -73,6 +73,36 @@ pub enum List {
 pub struct Suggestion {
     pub source: Origin,
     pub place: Place,
+}
+
+impl Suggestion {
+    /// Coordinates and codes are exact, so there is nothing to search for.
+    pub fn is_exact(&self) -> bool {
+        self.source == Origin::Position
+    }
+}
+
+impl List {
+    /// The number of rows that can be highlighted.
+    pub fn rows(&self, query: &str) -> usize {
+        match self {
+            // The last row starts a search.
+            Self::Suggestions(items) => items.len() + usize::from(!query.trim().is_empty()),
+            Self::Results(places) => places.len(),
+            _ => 0,
+        }
+    }
+
+    /// The row to highlight after moving up or down.
+    pub fn next_row(row: Option<usize>, step: i32, rows: usize) -> Option<usize> {
+        let rows = rows as i32;
+        let next = match row {
+            Some(row) => row as i32 + step,
+            None if step > 0 => 0,
+            None => rows - 1,
+        };
+        (rows > 0).then(|| next.rem_euclid(rows) as usize)
+    }
 }
 
 /// Where a suggestion comes from, and so how much is known about it.
@@ -105,10 +135,11 @@ pub enum Lookup<T> {
     Done(T),
 }
 
-struct Services {
+pub struct Services {
     photon: Photon,
     overpass: Overpass,
     wikipedia: Wikipedia,
+    pub valhalla: Valhalla,
 }
 
 impl Services {
@@ -122,6 +153,9 @@ impl Services {
             })?,
             wikipedia: or_off(&settings.wikipedia, |address| {
                 Wikipedia::new(address, user_agent, language)
+            })?,
+            valhalla: or_off(&settings.route_service, |address| {
+                Valhalla::new(address, user_agent, language)
             })?,
         })
     }
@@ -202,9 +236,7 @@ fn explain(error: &Error) -> String {
         Error::Disabled => "Online search is turned off in the settings.",
         Error::Busy => "The search service is busy. Try again in a moment.",
         Error::Network(_) => "The search service can't be reached.",
-        Error::Address(_) | Error::Unexpected(_) => {
-            "The search service sent an answer Rhumb can't read."
-        }
+        _ => "The search service sent an answer Rhumb can't read.",
     }
     .to_owned()
 }
@@ -238,14 +270,8 @@ impl Finder {
         })
     }
 
-    /// The number of rows that can be highlighted.
     fn rows(&self) -> usize {
-        match &self.list {
-            // The last row starts a search.
-            List::Suggestions(items) => items.len() + usize::from(!self.query.trim().is_empty()),
-            List::Results(places) => places.len(),
-            _ => 0,
-        }
+        self.list.rows(&self.query)
     }
 
     fn reset(&mut self) {
@@ -283,6 +309,9 @@ impl App {
         match message {
             Message::Open => {
                 self.popover = None;
+                if self.directions.is_some() {
+                    self.close_directions();
+                }
                 self.finder.is_open = true;
                 if self.finder.card.take().is_some() {
                     self.finder.opened += 1;
@@ -322,15 +351,8 @@ impl App {
             Message::Submit => return self.submit(),
             Message::Paused(search) if search == self.finder.search => return self.search(),
             Message::Highlight(step) => {
-                let rows = self.finder.rows() as i32;
-                if rows > 0 {
-                    let next = match self.finder.highlighted {
-                        Some(row) => row as i32 + step,
-                        None if step > 0 => 0,
-                        None => rows - 1,
-                    };
-                    self.finder.highlighted = Some(next.rem_euclid(rows) as usize);
-                }
+                let rows = self.finder.rows();
+                self.finder.highlighted = List::next_row(self.finder.highlighted, step, rows);
             }
             Message::Choose(index) => return self.choose(index),
             Message::Found(search, result) if search == self.finder.search => {
@@ -429,7 +451,12 @@ impl App {
 
     /// The map was clicked without being moved.
     pub fn clicked(&mut self, x: f32, y: f32) -> Task<AppMessage> {
-        match self.map.hit(x, y) {
+        let hit = self.map.hit(x, y);
+        if self.directions.is_some() {
+            let position = self.position_at(x, y);
+            return self.click_for_directions(hit, position);
+        }
+        match hit {
             Some(Hit::Pin(index)) => match &self.finder.list {
                 List::Results(places) if index < places.len() => self.choose(index),
                 _ => Task::none(),
@@ -439,7 +466,7 @@ impl App {
                 let is_area = place.is_area;
                 self.open(from_map(&place), Some(Origin::Map { is_area }), false)
             }
-            None => {
+            Some(Hit::Route(_)) | None => {
                 // A click beside an open list closes it, but a card stays.
                 if self.finder.is_open && self.finder.card.is_none() {
                     self.finder.is_open = false;
@@ -453,6 +480,9 @@ impl App {
     }
 
     pub fn drop_pin(&mut self, position: LonLat) -> Task<AppMessage> {
+        if self.directions.is_some() {
+            return self.stop_at(position);
+        }
         self.leave_list();
         let place = Place::at(position, "Dropped pin", "Dropped pin");
         self.open(place, Some(Origin::Position), false)
@@ -464,10 +494,14 @@ impl App {
     }
 
     fn suggest(&mut self) {
-        let query = self.finder.query.trim().to_owned();
-        let finder = &mut self.finder;
-        finder.highlighted = None;
-        finder.card = None;
+        self.finder.list = List::Suggestions(self.suggestions(&self.finder.query));
+        self.finder.highlighted = None;
+        self.finder.card = None;
+    }
+
+    /// What is known without asking a service.
+    pub fn suggestions(&self, query: &str) -> Vec<Suggestion> {
+        let query = query.trim();
         let mut items: Vec<Suggestion> = Vec::new();
         let mut add = |source, place: Place| {
             let known = items.iter().any(|item| {
@@ -478,38 +512,35 @@ impl App {
                 items.push(Suggestion { source, place });
             }
         };
+        let recent = self.finder.recent().into_iter();
         if query.is_empty() {
-            for place in finder.recent().into_iter().take(RECENT_SHOWN) {
+            for place in recent.take(RECENT_SHOWN) {
                 add(Origin::Recent, place);
             }
-        } else {
-            if let Some(position) = parse_position(&query, self.camera.centre.to_lon_lat()) {
-                let place = Place::at(position, position.to_degrees_text(), "Coordinates");
-                add(Origin::Position, place);
-            }
-            let wanted = query.to_lowercase();
-            let recent = finder.recent().into_iter();
-            let matching = recent.filter(|place| place.name.to_lowercase().contains(&wanted));
-            for place in matching.take(3) {
-                add(Origin::Recent, place);
-            }
-            for place in self.map.find(&query, 5) {
-                let is_area = place.is_area;
-                add(Origin::Map { is_area }, from_map(&place));
-            }
+            return items;
         }
-        finder.list = List::Suggestions(items);
+        if let Some(position) = parse_position(query, self.camera.centre.to_lon_lat()) {
+            let place = Place::at(position, position.to_degrees_text(), "Coordinates");
+            add(Origin::Position, place);
+        }
+        let wanted = query.to_lowercase();
+        let matching = recent.filter(|place| place.name.to_lowercase().contains(&wanted));
+        for place in matching.take(3) {
+            add(Origin::Recent, place);
+        }
+        for place in self.map.find(query, 5) {
+            let is_area = place.is_area;
+            add(Origin::Map { is_area }, from_map(&place));
+        }
+        items
     }
 
     fn submit(&mut self) -> Task<AppMessage> {
         if let Some(row) = self.finder.highlighted {
             return self.choose(row);
         }
-        // Coordinates and codes are exact, so there is nothing to search for.
         if let List::Suggestions(items) = &self.finder.list
-            && items
-                .first()
-                .is_some_and(|item| item.source == Origin::Position)
+            && items.first().is_some_and(Suggestion::is_exact)
         {
             return self.choose(0);
         }
@@ -525,18 +556,36 @@ impl App {
         let search = self.finder.search;
         self.finder.list = List::Searching;
         self.finder.highlighted = None;
+        self.look_up(query, move |result| Message::Found(search, result).into())
+    }
+
+    /// Asks the search service.
+    pub fn look_up(
+        &self,
+        query: String,
+        done: impl Fn(Result<Vec<Place>, String>) -> AppMessage + Send + 'static,
+    ) -> Task<AppMessage> {
         let services = Arc::clone(&self.finder.services);
         let (near, zoom) = (self.camera.centre.to_lon_lat(), self.camera.zoom);
         Task::perform(
             async move { services.photon.search(&query, near, zoom).await },
             move |result| {
-                let result = result.map_err(|error| {
+                done(result.map_err(|error| {
                     tracing::warn!(%error, "search failed");
                     explain(&error)
-                });
-                Message::Found(search, result).into()
+                }))
             },
         )
+    }
+
+    /// Looks up the address of a bare position.
+    pub fn name_position(
+        &self,
+        place: Place,
+        done: impl Fn(Place) -> AppMessage + Send + 'static,
+    ) -> Task<AppMessage> {
+        let services = Arc::clone(&self.finder.services);
+        Task::perform(async move { services.describe(place).await }, done)
     }
 
     fn found(&mut self, result: Result<Vec<Place>, String>) -> Task<AppMessage> {
@@ -679,7 +728,7 @@ impl App {
         )
     }
 
-    fn remember(&self, place: &Place) {
+    pub fn remember(&self, place: &Place) {
         if !self.settings.keep_recent {
             return;
         }
@@ -688,7 +737,11 @@ impl App {
         }
     }
 
-    fn update_pins(&mut self) {
+    pub fn update_pins(&mut self) {
+        if let Some(directions) = &self.directions {
+            self.map.set_pins(directions.pins());
+            return;
+        }
         let card = self.finder.card.as_ref().map(|card| &card.place);
         let pin = |place: &Place, selected: bool| Pin {
             position: place.position.to_world(),
@@ -723,8 +776,12 @@ impl App {
     }
 
     fn show(&mut self, [a, b]: [LonLat; 2], closest: f64) {
+        self.show_area(a.to_world(), b.to_world(), closest);
+    }
+
+    /// Flies to an area between two opposite corners.
+    pub fn show_area(&mut self, a: World, b: World, closest: f64) {
         let (at, width, height) = self.free_area();
-        let (a, b) = (a.to_world(), b.to_world());
         let zoom = Camera::zoom_to_fit(a, b, width * 0.72, height * 0.72).min(closest);
         let middle = World::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
         let centre = self.camera.centre_for(middle, zoom, at, self.viewport);
@@ -758,7 +815,7 @@ fn found_or_none(result: Result<Option<Article>, Error>) -> Option<Article> {
     })
 }
 
-fn from_map(place: &MapPlace) -> Place {
+pub fn from_map(place: &MapPlace) -> Place {
     // Names on the map may be broken into lines.
     let name = place.name.split_whitespace().collect::<Vec<_>>().join(" ");
     Place::at(place.position.to_lon_lat(), name, place.kind)

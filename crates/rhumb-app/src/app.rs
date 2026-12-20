@@ -1,5 +1,6 @@
 //! The state of the app and how it reacts to the user.
 
+use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
 use crate::map_view::Input;
 use crate::settings::{MapStyle, Settings, SettingsFile, View};
@@ -8,7 +9,7 @@ use directories::ProjectDirs;
 use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
 use iced::{Size, Subscription, Task, event, theme, time, window};
-use rhumb_geo::{Camera, Motion, TileId, Units, Viewport, World};
+use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
 use rhumb_render::{Frame, Map, TileData};
 use rhumb_store::Library;
 use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
@@ -37,6 +38,7 @@ pub enum Message {
     /// A key was pressed. The flag tells whether a text field already used it.
     Key(keyboard::Event, bool),
     Find(finder::Message),
+    Direct(directions::Message),
     SystemTheme(theme::Mode),
     ZoomIn,
     ZoomOut,
@@ -73,6 +75,8 @@ pub struct App {
     pub settings: Settings,
     pub units: Units,
     pub finder: Finder,
+    /// Set while directions are open.
+    pub directions: Option<Directions>,
     pub viewport: Viewport,
     pub motion: Motion,
     animating: bool,
@@ -140,6 +144,7 @@ impl App {
             popover: None,
             units: Units::for_locale(&locale),
             finder,
+            directions: None,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),
             animating: false,
@@ -168,6 +173,7 @@ impl App {
         match message {
             Message::Map(input) => task = self.map_input(input),
             Message::Find(message) => task = self.find(message),
+            Message::Direct(message) => task = self.direct(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::Tick | Message::Retry => {}
             Message::Save => {
@@ -215,10 +221,8 @@ impl App {
         match input {
             Input::Clicked(at) => return self.clicked(at.x, at.y),
             Input::PinDropped(at) => {
-                let at = (at.x.into(), at.y.into()).into();
-                let world = self.camera.screen_to_world(at, self.viewport);
-                let world = World::new(world.x.rem_euclid(1.0), world.y);
-                return self.drop_pin(world.to_lon_lat());
+                let position = self.position_at(at.x, at.y);
+                return self.drop_pin(position);
             }
             Input::Resized(Size { width, height }) => {
                 self.viewport = Viewport::new(f64::from(width), f64::from(height));
@@ -250,6 +254,13 @@ impl App {
         Task::none()
     }
 
+    /// The position at a point on the screen.
+    pub fn position_at(&self, x: f32, y: f32) -> LonLat {
+        let at = (x.into(), y.into()).into();
+        let world = self.camera.screen_to_world(at, self.viewport);
+        World::new(world.x.rem_euclid(1.0), world.y).to_lon_lat()
+    }
+
     fn key(&mut self, event: &keyboard::Event, used: bool) -> Task<Message> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
             return Task::none();
@@ -259,6 +270,9 @@ impl App {
                 if self.popover.take().is_some() {
                     return Task::none();
                 }
+                if self.directions.is_some() {
+                    return self.direct(directions::Message::Back);
+                }
                 return self.find(finder::Message::Back);
             }
             Key::Character("k") if modifiers.command() => {
@@ -266,7 +280,20 @@ impl App {
             }
             // Everything else belongs to the text field while it is in use.
             _ if used => return Task::none(),
+            Key::Character("d") if modifiers.is_empty() => {
+                return self.direct(directions::Message::Open);
+            }
             Key::Character("/") => return self.find(finder::Message::Open),
+            Key::Named(arrow @ (key::Named::ArrowDown | key::Named::ArrowUp))
+                if self.directions.as_ref().is_some_and(Directions::has_rows) =>
+            {
+                let step = if arrow == key::Named::ArrowDown {
+                    1
+                } else {
+                    -1
+                };
+                return self.direct(directions::Message::Highlight(step));
+            }
             Key::Named(key::Named::ArrowDown) if self.finder_has_rows() => {
                 return self.find(finder::Message::Highlight(1));
             }
@@ -347,7 +374,7 @@ impl App {
         self.animating || self.motion.is_active()
     }
 
-    fn save(&mut self) {
+    pub fn save(&mut self) {
         self.settings.view = View::from(&self.camera);
         if let Err(error) = self.settings_file.save(&self.settings) {
             tracing::warn!(%error, "could not save the settings");

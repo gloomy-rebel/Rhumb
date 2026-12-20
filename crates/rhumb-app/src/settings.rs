@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use rhumb_geo::{Camera, LonLat};
 use rhumb_render::Theme;
+use rhumb_services::{Avoid, Travel};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 const MAP_SERVICE: &str = "https://tiles.openfreemap.org/planet";
 const SEARCH_SERVICE: &str = "https://photon.komoot.io";
 const DETAILS_SERVICE: &str = "https://overpass-api.de/api/interpreter";
+const ROUTE_SERVICE: &str = "https://valhalla1.openstreetmap.de";
 const WIKIPEDIA: &str = "https://{language}.wikipedia.org";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,10 +20,12 @@ pub struct Settings {
     pub style: MapStyle,
     /// TileJSON address of a vector tile service that follows the OpenMapTiles schema.
     pub map_service: String,
-    /// Address of a Photon server. Like the two below, it is turned off when empty.
+    /// Address of a Photon server. Like the three below, it is turned off when empty.
     pub search_service: String,
     /// Address of an Overpass server, for opening hours and websites.
     pub details_service: String,
+    /// Address of a Valhalla server, for directions.
+    pub route_service: String,
     pub wikipedia: String,
     /// Asks the search service while typing. Public servers do not want that, so only turn
     /// it on with a server of your own.
@@ -30,7 +34,16 @@ pub struct Settings {
     pub keep_recent: bool,
     /// Skips animations.
     pub reduce_motion: bool,
+    pub directions: Preferences,
     pub view: View,
+}
+
+/// How the user likes to travel.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub travel: Travel,
+    pub avoid: Avoid,
 }
 
 /// Where the map was left.
@@ -84,10 +97,12 @@ impl Default for Settings {
             map_service: MAP_SERVICE.to_owned(),
             search_service: SEARCH_SERVICE.to_owned(),
             details_service: DETAILS_SERVICE.to_owned(),
+            route_service: ROUTE_SERVICE.to_owned(),
             wikipedia: WIKIPEDIA.to_owned(),
             search_while_typing: false,
             keep_recent: true,
             reduce_motion: false,
+            directions: Preferences::default(),
             view: View::default(),
         }
     }
@@ -188,6 +203,8 @@ mod tests {
         let (file, mut settings) = SettingsFile::open(path.clone());
         assert_eq!(settings, Settings::default());
         settings.style = MapStyle::Quiet;
+        settings.directions.travel = Travel::Cycle;
+        settings.directions.avoid.ferries = true;
         settings.view.zoom = 11.5;
         file.save(&settings).unwrap();
         assert_eq!(SettingsFile::open(path).1, settings);

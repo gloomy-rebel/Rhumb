@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod directions;
+mod directions_view;
 mod finder;
 mod finder_view;
 mod map_view;

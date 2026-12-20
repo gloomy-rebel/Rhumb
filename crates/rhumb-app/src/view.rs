@@ -172,6 +172,7 @@ impl App {
             link("OpenMapTiles", "https://www.openmaptiles.org/"),
             link("OpenFreeMap", "https://openfreemap.org/"),
             link("Photon search by komoot", "https://photon.komoot.io/"),
+            link("Valhalla routes by FOSSGIS", "https://www.fossgis.de/"),
             link("Overpass API", "https://overpass-api.de/"),
             link("Wikipedia and Wikidata", "https://www.wikipedia.org/"),
             link("Inter typeface", "https://rsms.me/inter/"),
