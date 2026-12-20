@@ -786,7 +786,7 @@ checksum = "08bc795bdbccdbd461736fb163930a009da6597b226d6f6fce33e7a8eb6ec519"
 dependencies = [
  "cosmic-text",
  "etagere 0.2.15",
- "lru",
+ "lru 0.16.4",
  "rustc-hash 2.1.5",
  "wgpu",
 ]
@@ -2436,6 +2436,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3800,6 +3809,7 @@ dependencies = [
  "etagere 0.3.1",
  "glam 0.34.3",
  "image",
+ "lru 0.19.2",
  "lyon",
  "resvg 0.51.0",
  "rhumb-geo",

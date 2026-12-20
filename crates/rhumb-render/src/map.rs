@@ -1,0 +1,305 @@
+//! The state of the map, independent of any GPU.
+
+use crate::atlas::SharedAtlas;
+use crate::label::{self, Label};
+use crate::mesh::TileMesh;
+use crate::placement::{Instance, Placer, Scene};
+use crate::style::{Kind, Paint, paints};
+use crate::text::Typesetter;
+use crate::theme::Theme;
+use glam::Vec2;
+use lru::LruCache;
+use rhumb_geo::{Camera, TileId, UnwrappedTile, Viewport, World};
+use rhumb_tiles::{Point, VectorTile};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+/// The deepest zoom level at which the map service offers tiles.
+const MAX_TILE_ZOOM: u8 = 14;
+/// Tiles kept in memory.
+const TILES_IN_MEMORY: usize = 160;
+
+/// A tile that is ready to be drawn.
+#[derive(Debug)]
+pub struct TileData {
+    pub(crate) mesh: TileMesh,
+    pub(crate) labels: Vec<Label>,
+}
+
+impl TileData {
+    /// Prepares a tile. This takes a while, so call it on a worker thread.
+    pub fn new(tile: &VectorTile, language: &str) -> Self {
+        Self {
+            mesh: TileMesh::build(tile),
+            labels: label::labels(tile, language),
+        }
+    }
+}
+
+/// Tiles and labels of the map, and how they look.
+pub struct Map {
+    theme: Arc<Theme>,
+    tiles: LruCache<TileId, Arc<TileData>>,
+    atlas: SharedAtlas,
+    typesetter: Typesetter,
+    placer: Placer,
+}
+
+/// Everything needed to draw the map once.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub(crate) theme: Arc<Theme>,
+    pub(crate) paints: Vec<(Kind, Paint)>,
+    pub(crate) tiles: Vec<DrawnTile>,
+    pub(crate) instances: Vec<Instance>,
+    pub(crate) atlas: SharedAtlas,
+}
+
+/// A tile and where it goes on the screen.
+#[derive(Debug, Clone)]
+pub(crate) struct DrawnTile {
+    pub data: Arc<TileData>,
+    tile: UnwrappedTile,
+    /// Screen position of the top-left corner.
+    pub origin: Vec2,
+    /// Screen vectors along the top and left edges.
+    pub right: Vec2,
+    pub down: Vec2,
+    /// The part of the tile to show, as left, top, right and bottom fractions.
+    pub clip: [f32; 4],
+}
+
+impl DrawnTile {
+    fn new(
+        tile: UnwrappedTile,
+        data: Arc<TileData>,
+        clip: [f32; 4],
+        camera: &Camera,
+        viewport: Viewport,
+    ) -> Self {
+        let edge = tile.size() * camera.world_size();
+        let right = glam::DVec2::from_angle(-camera.bearing) * edge;
+        Self {
+            data,
+            tile,
+            origin: camera.world_to_screen(tile.origin(), viewport).as_vec2(),
+            right: right.as_vec2(),
+            down: right.perp().as_vec2(),
+            clip,
+        }
+    }
+
+    pub fn size(&self) -> f32 {
+        self.right.length()
+    }
+
+    pub fn project(&self, point: Point) -> Vec2 {
+        self.origin + self.right * point[0] + self.down * point[1]
+    }
+
+    pub fn unproject(&self, at: Vec2) -> Point {
+        let delta = at - self.origin;
+        let scale = self.right.length_squared();
+        [self.right.dot(delta) / scale, self.down.dot(delta) / scale]
+    }
+
+    /// Whether a point lies in the visible part of this tile.
+    pub fn contains(&self, [x, y]: Point) -> bool {
+        let [left, top, right, bottom] = self.clip;
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    }
+
+    pub fn to_world(&self, point: Point) -> World {
+        let (origin, size) = (self.tile.origin(), self.tile.size());
+        World::new(
+            origin.x + f64::from(point[0]) * size,
+            origin.y + f64::from(point[1]) * size,
+        )
+    }
+}
+
+impl Map {
+    pub fn new(theme: Theme) -> Self {
+        let atlas = SharedAtlas::new();
+        Self {
+            theme: Arc::new(theme),
+            tiles: LruCache::new(NonZeroUsize::new(TILES_IN_MEMORY).expect("not zero")),
+            typesetter: Typesetter::new(atlas.clone()),
+            atlas,
+            placer: Placer::default(),
+        }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = Arc::new(theme);
+    }
+
+    pub fn insert_tile(&mut self, id: TileId, tile: impl Into<Arc<TileData>>) {
+        self.tiles.put(id, tile.into());
+    }
+
+    /// Tiles that should be loaded for this view, most important first.
+    pub fn missing_tiles(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
+        let visible = camera.visible_tiles(viewport, MAX_TILE_ZOOM);
+        // Coarser tiles fill the gaps while zooming out or moving quickly.
+        let overview = visible.iter().filter_map(|tile| {
+            let id = tile.id;
+            (id.z >= 3).then(|| TileId::new(id.z - 3, id.x >> 3, id.y >> 3))
+        });
+        let mut wanted: Vec<TileId> = Vec::new();
+        for id in visible.iter().map(|tile| tile.id).chain(overview) {
+            if !self.tiles.contains(&id) && !wanted.contains(&id) {
+                wanted.push(id);
+            }
+        }
+        wanted
+    }
+
+    /// Works out what to draw. Returns `true` as well while labels are still moving.
+    ///
+    /// Pass infinity as `seconds` to skip animations.
+    pub fn frame(&mut self, camera: &Camera, viewport: Viewport, seconds: f32) -> (Frame, bool) {
+        self.typesetter.make_room();
+        let tiles = self.drawn_tiles(camera, viewport);
+        let zoom = camera.zoom as f32;
+        let scene = Scene {
+            tiles: &tiles,
+            viewport,
+            zoom,
+            theme: &self.theme,
+            seconds,
+        };
+        let (instances, animating) = self.placer.place(&scene, &mut self.typesetter);
+        let frame = Frame {
+            theme: Arc::clone(&self.theme),
+            paints: paints(&self.theme, zoom),
+            tiles,
+            instances,
+            atlas: self.atlas.clone(),
+        };
+        (frame, animating)
+    }
+
+    fn drawn_tiles(&mut self, camera: &Camera, viewport: Viewport) -> Vec<DrawnTile> {
+        const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let mut drawn = Vec::new();
+        for tile in camera.visible_tiles(viewport, MAX_TILE_ZOOM) {
+            let mut add = |id: TileId, data: &Arc<TileData>, clip| {
+                let tile = UnwrappedTile { id, ..tile };
+                drawn.push(DrawnTile::new(
+                    tile,
+                    Arc::clone(data),
+                    clip,
+                    camera,
+                    viewport,
+                ));
+            };
+            if let Some(data) = self.tiles.get(&tile.id) {
+                add(tile.id, data, WHOLE);
+                continue;
+            }
+            // Until the right tile arrives, show finer ones or part of a coarser one.
+            let children = tile.id.children();
+            if children.iter().all(|child| self.tiles.contains(child)) {
+                for child in children {
+                    if let Some(data) = self.tiles.get(&child) {
+                        add(child, data, WHOLE);
+                    }
+                }
+                continue;
+            }
+            let mut ancestor = tile.id.parent();
+            while let Some(id) = ancestor {
+                if let (Some(data), Some((x, y, size))) = (self.tiles.get(&id), tile.id.within(id))
+                {
+                    let clip = [x, y, x + size, y + size].map(|v| v as f32);
+                    add(id, data, clip);
+                    break;
+                }
+                ancestor = id.parent();
+            }
+        }
+        drawn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rhumb_geo::LonLat;
+    use rhumb_tiles::{Feature, Geometry, Layer};
+
+    const VIEW: Viewport = Viewport {
+        width: 900.0,
+        height: 600.0,
+    };
+
+    fn city(name: &str) -> TileData {
+        let geometry = Geometry::Points(vec![[0.5, 0.5]]);
+        let layer = Layer {
+            name: "place".into(),
+            features: vec![Feature::new(
+                geometry,
+                [("class", "village"), ("name", name)],
+            )],
+        };
+        TileData::new(
+            &VectorTile {
+                layers: vec![layer],
+            },
+            "en",
+        )
+    }
+
+    #[test]
+    fn a_coarser_tile_stands_in_for_missing_ones() {
+        let camera = Camera::new(LonLat::new(13.4, 52.5), 12.0);
+        let mut map = Map::new(Theme::daylight());
+        let missing = map.missing_tiles(&camera, VIEW);
+        assert!(missing.iter().any(|id| id.z == 12) && missing.iter().any(|id| id.z == 9));
+
+        let coarse = missing.iter().copied().find(|id| id.z == 9).unwrap();
+        map.insert_tile(coarse, city("Coarse"));
+        let drawn = map.drawn_tiles(&camera, VIEW);
+        assert!(!drawn.is_empty());
+        for tile in &drawn {
+            let [left, top, right, bottom] = tile.clip;
+            assert!((right - left - 0.125).abs() < 1e-6 && (bottom - top - 0.125).abs() < 1e-6);
+        }
+
+        map.insert_tile(missing[0], city("Fine"));
+        let drawn = map.drawn_tiles(&camera, VIEW);
+        assert_eq!(drawn[0].clip, [0.0, 0.0, 1.0, 1.0]);
+        assert!(!map.missing_tiles(&camera, VIEW).contains(&missing[0]));
+    }
+
+    #[test]
+    fn projecting_a_tile_can_be_undone() {
+        let mut camera = Camera::new(LonLat::new(13.4, 52.5), 12.3);
+        camera.bearing = 0.7;
+        let tile = camera.visible_tiles(VIEW, 14)[0];
+        let data = Arc::new(city("Any"));
+        let drawn = DrawnTile::new(tile, data, [0.0, 0.0, 1.0, 1.0], &camera, VIEW);
+        let at = drawn.project([0.25, 0.75]);
+        let back = drawn.unproject(at);
+        assert!((back[0] - 0.25).abs() < 1e-4 && (back[1] - 0.75).abs() < 1e-4);
+        let expected = camera.world_to_screen(drawn.to_world([0.25, 0.75]), VIEW);
+        assert!((expected.as_vec2() - at).length() < 0.01);
+    }
+
+    #[test]
+    fn labels_fade_in() {
+        let camera = Camera::new(LonLat::new(13.4, 52.5), 12.0);
+        let mut map = Map::new(Theme::daylight());
+        let id = map.missing_tiles(&camera, VIEW)[0];
+        map.insert_tile(id, city("Town"));
+        let (frame, animating) = map.frame(&camera, VIEW, 0.01);
+        assert!(!frame.instances.is_empty() && animating);
+        let (_, animating) = map.frame(&camera, VIEW, 1.0);
+        assert!(!animating);
+    }
+}

@@ -27,6 +27,7 @@ geo = "0.34"
 glam = "0.34"
 iced = { version = "0.14", features = ["advanced", "svg", "tokio", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+lru = "0.19"
 lyon = "1.0"
 mvt-reader = "2.5"
 open = "5.4"
