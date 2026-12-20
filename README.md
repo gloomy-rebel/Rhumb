@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-6a4bc4" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-6a4bc4" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -31,6 +31,8 @@ Rhumb draws, it is simply a straight line.
   zoom level and angle.
 - **Finds places.** Search by name, address, coordinates or Plus Code, or click the map.
   Cards show opening hours, contact details and a summary from Wikipedia.
+- **Shows the way.** Routes for driving, walking and cycling, with alternatives, stops on
+  the way, an elevation profile and every turn.
 - **Private.** No account and no tracking. Searches are only sent when you press Enter, and
   every service can be replaced or turned off. See [Privacy](#privacy).
 - **The same everywhere.** One design on Windows, Linux and macOS.
@@ -43,19 +45,23 @@ Rhumb draws, it is simply a straight line.
 </p>
 
 <p align="center">
+  <img src="docs/images/directions.jpg" width="860" alt="Three routes from Berlin to Potsdam">
+</p>
+
+<p align="center">
   <img src="docs/images/search.jpg" width="860" alt="Search results in Berlin">
 </p>
 
 ## Status
 
-Rhumb is young. Version 0.2 is a map to explore and search. Directions and saved places
-are next:
+Rhumb is young. Version 0.3 is a map to explore and search that also finds the way.
+Public transport and saved places are next:
 
 | Version | Brings |
 |---|---|
 | 0.1 | The map, three styles, tiles kept on disk |
-| **0.2** | Search, place cards, pins and sharing |
-| 0.3 | Directions for driving, walking and cycling |
+| 0.2 | Search, place cards, pins and sharing |
+| **0.3** | Directions for driving, walking and cycling |
 | 0.4 | Public transport |
 | 0.5 | Favourites and collections |
 | 0.6 to 0.9 | Satellite view, 3D and globe, offline areas, current location, installers |
@@ -86,6 +92,9 @@ cargo run --release
 | Search | Click the search bar | `Ctrl` `K` (`⌘` `K` on macOS) or `/` |
 | Open a place | Click its name or icon | `↑` and `↓`, then `Enter` |
 | Drop a pin | Right-click | |
+| Get directions | Click the arrow in the search bar, or *Directions* on a place | `D` |
+| Set a start, destination or stop | Click the map while the field is active, or right-click | |
+| Choose another route | Click it on the map or in the list | |
 | Move | Drag | Arrow keys |
 | Zoom | Scroll or double-click | `+` and `-` |
 | Turn | Drag with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `←` or `→` |
@@ -112,12 +121,22 @@ map_service = "https://tiles.openfreemap.org/planet"
 search_service = "https://photon.komoot.io"
 details_service = "https://overpass-api.de/api/interpreter"
 wikipedia = "https://{language}.wikipedia.org"
+route_service = "https://valhalla1.openstreetmap.de"
+
+[directions]
+travel = "drive"        # or "walk", "cycle"
+
+[directions.avoid]
+tolls = false
+highways = false
+ferries = false
 ```
 
 `map_service` accepts the TileJSON address of any service that offers vector tiles in the
 [OpenMapTiles schema](https://openmaptiles.org/schema/), including your own.
 `search_service` is a [Photon](https://github.com/komoot/photon) server and
 `details_service` an [Overpass](https://wiki.openstreetmap.org/wiki/Overpass_API) server.
+`route_service` is a [Valhalla](https://github.com/valhalla/valhalla) server.
 An empty address (`""`) turns a service off.
 
 Only turn on `search_while_typing` with a Photon server of your own, because it sends many
@@ -132,6 +151,7 @@ Rhumb has no server of its own. These services receive a request when they are n
 | OpenFreeMap | The map moves to a new area | The tiles in view |
 | Photon | You search, click a place, drop a pin or enter coordinates | The text and the area, or the position |
 | Overpass | You open a place | Its number in OpenStreetMap |
+| Valhalla | You ask for directions | The positions of the stops, how you travel, what to avoid and your language |
 | Wikipedia, Wikidata and Wikimedia Commons | You open a place other than an address | Its name, or its number in Wikidata |
 
 Places you open are remembered on your computer only. *Clear* in the search list removes
@@ -144,7 +164,7 @@ them.
 | [`rhumb-geo`](crates/rhumb-geo) | Projections, camera, movement and tile maths |
 | [`rhumb-tiles`](crates/rhumb-tiles) | Downloads, keeps and decodes vector tiles |
 | [`rhumb-render`](crates/rhumb-render) | Turns tiles into triangles and labels, and draws them with `wgpu` |
-| [`rhumb-services`](crates/rhumb-services) | Search, place details, opening hours and articles |
+| [`rhumb-services`](crates/rhumb-services) | Search, place details, opening hours, articles and routes |
 | [`rhumb-store`](crates/rhumb-store) | Remembers places on disk |
 | [`rhumb-ui`](crates/rhumb-ui) | Colours, glass panels and controls for `iced` |
 | [`rhumb-app`](crates/rhumb-app) | The app itself |
@@ -173,6 +193,8 @@ follow [Semantic Versioning](https://semver.org). Changes are listed in the
   [OpenMapTiles](https://www.openmaptiles.org)
 - Search by [Photon](https://photon.komoot.io), made by komoot
 - Place details from the [Overpass API](https://overpass-api.de)
+- Routes by [Valhalla](https://github.com/valhalla/valhalla), on a server run by
+  [FOSSGIS](https://www.fossgis.de)
 - Summaries and photos from [Wikipedia](https://www.wikipedia.org) and
   [Wikimedia Commons](https://commons.wikimedia.org), under the licences linked on each card
 - Time zone borders from OpenStreetMap, under the Open Database Licence

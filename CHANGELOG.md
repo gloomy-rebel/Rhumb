@@ -4,6 +4,17 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Added
+
+- Directions for driving, walking and cycling, with up to ten places.
+- Other routes are drawn on the map and can be chosen there or in the list.
+- Every turn in a list; clicking one shows it on the map.
+- An elevation profile with the metres of climbing and descending.
+- Tolls, highways and ferries can be avoided.
+- A setting to replace or turn off the routing service.
+
 ## [0.2.0] - Unreleased
 
 ### Added
