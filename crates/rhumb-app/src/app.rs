@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
-const SAVE_INTERVAL: Duration = Duration::from_secs(3);
+/// How long a new view has to wait before it is written to disk.
+const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Input can arrive far more often than the screen is refreshed.
 const MIN_FRAME_TIME: Duration = Duration::from_millis(4);
 
@@ -27,6 +28,8 @@ pub enum Message {
     /// The screen is ready for another picture.
     Tick,
     Retry,
+    /// The map has come to rest and its view should be remembered.
+    Save,
     Key(keyboard::Event),
     SystemTheme(theme::Mode),
     ZoomIn,
@@ -70,7 +73,6 @@ pub struct App {
     system_is_dark: bool,
     loader: TileLoader<TileData>,
     settings_file: SettingsFile,
-    last_save: Instant,
     /// Keeps downloads running for as long as the app does.
     _runtime: Runtime,
 }
@@ -130,7 +132,6 @@ impl App {
             loader,
             settings,
             settings_file,
-            last_save: now,
             _runtime: runtime,
         };
         let theme = iced::system::theme().map(Message::SystemTheme);
@@ -151,6 +152,10 @@ impl App {
             Message::Map(input) => self.map_input(input),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::Tick | Message::Retry => {}
+            Message::Save => {
+                self.save();
+                return Task::none();
+            }
             Message::Key(event) => self.key(&event),
             Message::SystemTheme(mode) => {
                 self.system_is_dark = mode == theme::Mode::Dark;
@@ -283,10 +288,6 @@ impl App {
         let (frame, labels_moving) = self.map.frame(&self.camera, self.viewport, label_time);
         self.frame = Some(Arc::new(frame));
         self.animating = labels_moving;
-
-        if !self.is_moving() && now.duration_since(self.last_save) > SAVE_INTERVAL {
-            self.save();
-        }
     }
 
     fn is_moving(&self) -> bool {
@@ -294,9 +295,7 @@ impl App {
     }
 
     fn save(&mut self) {
-        self.last_save = Instant::now();
-        let view = View::from(&self.camera);
-        self.settings.view = view;
+        self.settings.view = View::from(&self.camera);
         if let Err(error) = self.settings_file.save(&self.settings) {
             tracing::warn!(%error, "could not save the settings");
         }
@@ -310,6 +309,10 @@ impl App {
         ];
         if self.is_moving() {
             active.push(window::frames().map(|_| Message::Tick));
+        }
+        let unsaved = self.settings.view != View::from(&self.camera);
+        if unsaved && !self.is_moving() {
+            active.push(time::every(SAVE_DELAY).map(|_| Message::Save));
         }
         if self.is_offline() {
             active.push(time::every(Duration::from_secs(2)).map(|_| Message::Retry));
