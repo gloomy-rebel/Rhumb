@@ -45,6 +45,11 @@ impl TileMesh {
         builder.finish()
     }
 
+    /// Memory taken up by the triangles, in bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(self.vertices.as_slice()) + size_of_val(self.indices.as_slice())
+    }
+
     /// The indices that belong to `kind`.
     pub(crate) fn range(&self, kind: Kind) -> Range<u32> {
         self.ranges.get(kind.index()).cloned().unwrap_or(0..0)
@@ -75,9 +80,11 @@ impl Builder {
             ranges.push(start..indices.len() as u32);
         }
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let mut vertices = self.vertices;
+        vertices.shrink_to_fit();
         TileMesh {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            vertices: self.vertices,
+            vertices,
             indices,
             ranges,
         }

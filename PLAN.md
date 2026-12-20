@@ -148,8 +148,9 @@ in CI.
 
 | Crate | Version | Purpose | Licence |
 |---|---|---|---|
-| `iced` | 0.14 | Window, widgets, GPU surface (brings in `wgpu` 27) | MIT |
+| `iced` | 0.14 | Window, widgets, GPU surface | MIT |
 | `cosmic-text` | 0.15 | Map label shaping; version matched to iced | MIT OR Apache-2.0 |
+| `wgpu` | 27 | GPU access; version matched to iced | MIT OR Apache-2.0 |
 | `lyon` | 1.0 | Turn roads and areas into triangles | MIT OR Apache-2.0 |
 | `bytemuck` | 1.25 | Safe casts for GPU buffers | Zlib OR Apache-2.0 OR MIT |
 | `glam` | 0.34 | Vector and matrix maths | MIT OR Apache-2.0 |

@@ -11,27 +11,30 @@ use glam::Vec2;
 use lru::LruCache;
 use rhumb_geo::{Camera, TileId, UnwrappedTile, Viewport, World};
 use rhumb_tiles::{Point, VectorTile};
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// The deepest zoom level at which the map service offers tiles.
 const MAX_TILE_ZOOM: u8 = 14;
-/// Tiles kept in memory.
-const TILES_IN_MEMORY: usize = 160;
+/// Tiles that are not on the screen are dropped beyond this many bytes.
+const MEMORY_BUDGET: usize = 96 * 1024 * 1024;
 
 /// A tile that is ready to be drawn.
 #[derive(Debug)]
 pub struct TileData {
     pub(crate) mesh: TileMesh,
     pub(crate) labels: Vec<Label>,
+    bytes: usize,
 }
 
 impl TileData {
     /// Prepares a tile. This takes a while, so call it on a worker thread.
     pub fn new(tile: &VectorTile, language: &str) -> Self {
+        let mesh = TileMesh::build(tile);
+        let labels = label::labels(tile, language);
         Self {
-            mesh: TileMesh::build(tile),
-            labels: label::labels(tile, language),
+            bytes: mesh.bytes() + labels.iter().map(Label::bytes).sum::<usize>(),
+            mesh,
+            labels,
         }
     }
 }
@@ -40,6 +43,8 @@ impl TileData {
 pub struct Map {
     theme: Arc<Theme>,
     tiles: LruCache<TileId, Arc<TileData>>,
+    /// Size of all tiles in memory.
+    bytes: usize,
     atlas: SharedAtlas,
     typesetter: Typesetter,
     placer: Placer,
@@ -123,7 +128,8 @@ impl Map {
         let atlas = SharedAtlas::new();
         Self {
             theme: Arc::new(theme),
-            tiles: LruCache::new(NonZeroUsize::new(TILES_IN_MEMORY).expect("not zero")),
+            tiles: LruCache::unbounded(),
+            bytes: 0,
             typesetter: Typesetter::new(atlas.clone()),
             atlas,
             placer: Placer::default(),
@@ -139,11 +145,33 @@ impl Map {
     }
 
     pub fn insert_tile(&mut self, id: TileId, tile: impl Into<Arc<TileData>>) {
-        self.tiles.put(id, tile.into());
+        let tile = tile.into();
+        self.bytes += tile.bytes;
+        if let Some(replaced) = self.tiles.put(id, tile) {
+            self.bytes -= replaced.bytes;
+        }
+    }
+
+    /// Drops the tiles that were not drawn for the longest time, but never one of the last
+    /// `in_use`.
+    fn forget_old_tiles(&mut self, in_use: usize) {
+        while self.bytes > MEMORY_BUDGET && self.tiles.len() > in_use {
+            match self.tiles.pop_lru() {
+                Some((_, tile)) => self.bytes -= tile.bytes,
+                None => break,
+            }
+        }
     }
 
     /// Tiles that should be loaded for this view, most important first.
     pub fn missing_tiles(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
+        let mut wanted = self.wanted_tiles(camera, viewport);
+        wanted.retain(|id| !self.tiles.contains(id));
+        wanted
+    }
+
+    /// Every tile that is useful for this view.
+    fn wanted_tiles(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
         let visible = camera.visible_tiles(viewport, MAX_TILE_ZOOM);
         // Coarser tiles fill the gaps while zooming out or moving quickly.
         let overview = visible.iter().filter_map(|tile| {
@@ -152,7 +180,7 @@ impl Map {
         });
         let mut wanted: Vec<TileId> = Vec::new();
         for id in visible.iter().map(|tile| tile.id).chain(overview) {
-            if !self.tiles.contains(&id) && !wanted.contains(&id) {
+            if !wanted.contains(&id) {
                 wanted.push(id);
             }
         }
@@ -165,6 +193,12 @@ impl Map {
     pub fn frame(&mut self, camera: &Camera, viewport: Viewport, seconds: f32) -> (Frame, bool) {
         self.typesetter.make_room();
         let tiles = self.drawn_tiles(camera, viewport);
+        let wanted = self.wanted_tiles(camera, viewport);
+        for id in &wanted {
+            // Overview tiles are not drawn, but would be loaded again right away if dropped.
+            self.tiles.promote(id);
+        }
+        self.forget_old_tiles(wanted.len() + tiles.len());
         let zoom = camera.zoom as f32;
         let scene = Scene {
             tiles: &tiles,
@@ -289,6 +323,29 @@ mod tests {
         assert!((back[0] - 0.25).abs() < 1e-4 && (back[1] - 0.75).abs() < 1e-4);
         let expected = camera.world_to_screen(drawn.to_world([0.25, 0.75]), VIEW);
         assert!((expected.as_vec2() - at).length() < 0.01);
+    }
+
+    #[test]
+    fn old_tiles_make_room_for_new_ones() {
+        let camera = Camera::new(LonLat::new(13.4, 52.5), 12.0);
+        let mut map = Map::new(Theme::daylight());
+        let big = |map: &mut Map, id| {
+            let mut tile = city("Big");
+            tile.bytes = MEMORY_BUDGET / 4;
+            map.insert_tile(id, tile);
+        };
+        for x in 0..20 {
+            big(&mut map, TileId::new(14, x, 0));
+        }
+        let visible = map.missing_tiles(&camera, VIEW);
+        for id in &visible {
+            big(&mut map, *id);
+        }
+        map.frame(&camera, VIEW, 1.0);
+        // Everything that is needed stays, even when it is more than the budget allows.
+        assert!(map.missing_tiles(&camera, VIEW).is_empty());
+        assert!(!map.tiles.contains(&TileId::new(14, 0, 0)));
+        assert_eq!(map.bytes, map.tiles.len() * (MEMORY_BUDGET / 4));
     }
 
     #[test]

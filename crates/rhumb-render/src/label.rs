@@ -160,6 +160,15 @@ pub(crate) struct Look {
 }
 
 impl Label {
+    /// Roughly how much memory this label takes up.
+    pub(crate) fn bytes(&self) -> usize {
+        let line = match &self.place {
+            Placement::Point(_) => 0,
+            Placement::Line(line) => size_of_val(line.as_slice()),
+        };
+        size_of::<Self>() + self.text.len() + line
+    }
+
     /// Order in which labels claim their space; lower goes first.
     pub(crate) fn priority(&self) -> u32 {
         let base = match self.kind {
