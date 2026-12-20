@@ -68,6 +68,23 @@ impl World {
     }
 }
 
+/// Projects a path. Where it crosses the edge of the map, it goes on into the next copy of
+/// the world instead of jumping back.
+pub fn project_path(path: &[LonLat]) -> Vec<World> {
+    let mut turns = 0.0;
+    let mut before: Option<f64> = None;
+    path.iter()
+        .map(|position| {
+            let World { x, y } = position.to_world();
+            if let Some(before) = before {
+                turns -= (x - before).round();
+            }
+            before = Some(x);
+            World::new(x + turns, y)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +94,16 @@ mod tests {
     fn origin_is_the_centre_of_the_world() {
         let world = LonLat::new(0.0, 0.0).to_world();
         assert!((world.x - 0.5).abs() < 1e-12 && (world.y - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn paths_continue_over_the_edge() {
+        let path = [179.0, -179.0, -178.0, 179.5].map(|lon| LonLat::new(lon, 0.0));
+        let path = project_path(&path);
+        assert!(
+            path.windows(2)
+                .all(|pair| (pair[1].x - pair[0].x).abs() < 0.02)
+        );
     }
 
     #[test]

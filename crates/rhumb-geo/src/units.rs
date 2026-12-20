@@ -20,6 +20,37 @@ impl Units {
     }
 }
 
+const MILE: f64 = 1609.344;
+const FOOT: f64 = 0.3048;
+
+impl Units {
+    /// A distance as it would be said on the way, such as "350 m" or "2.4 km".
+    pub fn distance(self, metres: f64) -> String {
+        let (small, small_unit, large, large_unit) = match self {
+            Self::Metric => (1.0, "m", 1000.0, "km"),
+            Self::Imperial => (FOOT, "ft", MILE, "mi"),
+        };
+        let (short, long) = (metres / small, metres / large);
+        let rounded = (short / 10.0).round() * 10.0;
+        // Feet are used for up to a fifth of a mile.
+        if rounded < 1000.0 {
+            format!("{rounded} {small_unit}")
+        } else if long < 9.95 {
+            format!("{long:.1} {large_unit}")
+        } else {
+            format!("{long:.0} {large_unit}")
+        }
+    }
+
+    /// A height above sea level or a climb.
+    pub fn height(self, metres: f64) -> String {
+        match self {
+            Self::Metric => format!("{metres:.0} m"),
+            Self::Imperial => format!("{:.0} ft", metres / FOOT),
+        }
+    }
+}
+
 /// A round distance and its length on screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScaleBar {
@@ -60,6 +91,17 @@ mod tests {
         assert_eq!(scale_bar(20.0, 120.0, Units::Metric).label, "2 km");
         assert_eq!(scale_bar(1.0, 120.0, Units::Imperial).label, "200 ft");
         assert_eq!(scale_bar(40.0, 120.0, Units::Imperial).label, "2 mi");
+    }
+
+    #[test]
+    fn distances_are_rounded_for_reading() {
+        let metric = |metres| Units::Metric.distance(metres);
+        assert_eq!([metric(3.0), metric(347.0)], ["0 m", "350 m"]);
+        assert_eq!([metric(997.0), metric(2449.0)], ["1.0 km", "2.4 km"]);
+        assert_eq!([metric(9960.0), metric(33_885.0)], ["10 km", "34 km"]);
+        let imperial = |metres| Units::Imperial.distance(metres);
+        assert_eq!([imperial(100.0), imperial(1609.0)], ["330 ft", "1.0 mi"]);
+        assert_eq!(Units::Imperial.height(100.0), "328 ft");
     }
 
     #[test]
