@@ -422,7 +422,8 @@ pub(crate) fn labels(tile: &VectorTile, language: &str) -> Vec<Label> {
             continue;
         }
         let rank = Road::Motorway as u16 - importance as u16;
-        let reference = feature.text("ref");
+        // Roads that carry several numbers are listed like "A 1;E 40". The first one is enough.
+        let reference = feature.text("ref").split(';').next().unwrap_or("").trim();
         if importance >= Road::Primary && reference.chars().count() <= 6 {
             add(feature, reference, LabelKind::Shield, rank);
         }
@@ -506,10 +507,11 @@ mod tests {
         let text = [
             ("class", "motorway"),
             ("name", "Stadtring"),
-            ("ref", "A 100"),
+            ("ref", "A 100;E 40"),
         ];
         let found = labels(&tile("transportation_name", line, &text), "en");
         assert_eq!(found[0].kind, LabelKind::Shield);
+        assert_eq!(&*found[0].text, "A 100");
         assert_eq!(found[1].kind, LabelKind::Road(RoadName::Major));
     }
 }
