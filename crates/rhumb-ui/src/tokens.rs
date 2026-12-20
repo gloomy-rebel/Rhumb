@@ -10,6 +10,9 @@ pub struct Tokens {
     pub hover: Color,
     pub pressed: Color,
     pub separator: Color,
+    /// For good news, such as a shop that is open.
+    pub positive: Color,
+    pub negative: Color,
 }
 
 impl Tokens {
@@ -20,6 +23,8 @@ impl Tokens {
         hover: Color::from_rgba8(0x20, 0x24, 0x40, 0.07),
         pressed: Color::from_rgba8(0x20, 0x24, 0x40, 0.14),
         separator: Color::from_rgba8(0x20, 0x24, 0x40, 0.10),
+        positive: Color::from_rgb8(0x17, 0x69, 0x3c),
+        negative: Color::from_rgb8(0xa8, 0x2c, 0x2c),
     };
 
     pub const DARK: Self = Self {
@@ -29,6 +34,8 @@ impl Tokens {
         hover: Color::from_rgba8(0xff, 0xff, 0xff, 0.09),
         pressed: Color::from_rgba8(0xff, 0xff, 0xff, 0.16),
         separator: Color::from_rgba8(0xff, 0xff, 0xff, 0.12),
+        positive: Color::from_rgb8(0x7a, 0xd9, 0x9a),
+        negative: Color::from_rgb8(0xff, 0xa3, 0x98),
     };
 
     pub fn new(dark: bool) -> Self {
@@ -55,7 +62,15 @@ mod tests {
         let light = Color::from_rgb8(0xdc, 0xe6, 0xec);
         let dark = Color::from_rgb8(0x36, 0x3a, 0x44);
         for (tokens, panel) in [(Tokens::LIGHT, light), (Tokens::DARK, dark)] {
-            for color in [tokens.text, tokens.muted, tokens.accent] {
+            let Tokens {
+                text,
+                muted,
+                accent,
+                positive,
+                negative,
+                ..
+            } = tokens;
+            for color in [text, muted, accent, positive, negative] {
                 let contrast = contrast(color, panel);
                 assert!(contrast >= 4.5, "{color:?} on {panel:?}: {contrast}");
             }

@@ -14,6 +14,19 @@ pub enum Icon {
     Close,
     Minimize,
     Maximize,
+    Search,
+    Back,
+    Recent,
+    Pin,
+    Copy,
+    Link,
+    Globe,
+    Phone,
+    Clock,
+    Down,
+    Up,
+    Home,
+    Grid,
 }
 
 impl Icon {
@@ -32,6 +45,19 @@ impl Icon {
             Self::Close => artwork!("close"),
             Self::Minimize => artwork!("minimize"),
             Self::Maximize => artwork!("maximize"),
+            Self::Search => artwork!("search"),
+            Self::Back => artwork!("back"),
+            Self::Recent => artwork!("recent"),
+            Self::Pin => artwork!("pin"),
+            Self::Copy => artwork!("copy"),
+            Self::Link => artwork!("link"),
+            Self::Globe => artwork!("globe"),
+            Self::Phone => artwork!("phone"),
+            Self::Clock => artwork!("clock"),
+            Self::Down => artwork!("down"),
+            Self::Up => artwork!("up"),
+            Self::Home => artwork!("home"),
+            Self::Grid => artwork!("grid"),
         }
     }
 
