@@ -3,6 +3,7 @@
 use crate::Error;
 use lru::LruCache;
 use reqwest::StatusCode;
+use reqwest::header::{HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,6 +23,7 @@ const LONGEST_BREAK: Duration = Duration::from_secs(600);
 pub(crate) struct Service {
     base: Option<Url>,
     client: reqwest::Client,
+    headers: HeaderMap,
     pause: Duration,
     state: Mutex<State>,
 }
@@ -50,6 +52,7 @@ impl Service {
         Ok(Self {
             base,
             client,
+            headers: HeaderMap::new(),
             pause,
             state: Mutex::new(State {
                 answers: LruCache::new(REMEMBERED),
@@ -58,6 +61,12 @@ impl Service {
                 resting_until: now,
             }),
         })
+    }
+
+    /// Sends a header with every request.
+    pub fn with_header(mut self, name: &'static str, value: &'static str) -> Self {
+        self.headers.insert(name, HeaderValue::from_static(value));
+        self
     }
 
     /// The address of `path` with a query. The path replaces nothing: it is added to the base.
@@ -115,18 +124,25 @@ impl Service {
     }
 
     async fn download(&self, url: Url) -> Result<Vec<u8>, Error> {
-        let mut response = self.client.get(url).send().await?;
+        let response = self.client.get(url).headers(self.headers.clone());
+        let mut response = response.send().await?;
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(Error::Busy);
         }
-        response = response.error_for_status()?;
+        let refused = status == StatusCode::BAD_REQUEST;
+        if !refused {
+            response = response.error_for_status()?;
+        }
         let mut data = Vec::new();
         while let Some(part) = response.chunk().await? {
             if data.len() + part.len() > MAX_BYTES {
                 return Err(Error::Unexpected("the answer is too long".to_owned()));
             }
             data.extend_from_slice(&part);
+        }
+        if refused {
+            return Err(Error::Refused(String::from_utf8_lossy(&data).into_owned()));
         }
         Ok(data)
     }

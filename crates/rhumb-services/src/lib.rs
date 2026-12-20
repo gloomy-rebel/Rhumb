@@ -7,12 +7,14 @@ mod http;
 mod overpass;
 mod photon;
 mod place;
+mod valhalla;
 mod wikipedia;
 
 pub use hours::{Day, Hours, Status};
 pub use overpass::{Facts, Overpass};
 pub use photon::Photon;
 pub use place::{Address, OsmId, OsmKind, Place};
+pub use valhalla::{Avoid, Height, Route, RouteRequest, Step, Travel, Turn, Valhalla};
 pub use wikipedia::{Article, Photo, Wikipedia};
 
 /// Why a service could not answer.
@@ -27,6 +29,15 @@ pub enum Error {
     /// The service asked for a break, or keeps failing.
     #[error("the service is busy")]
     Busy,
+    /// The service understood the address, but not the question.
+    #[error("the service refused the request: {0}")]
+    Refused(String),
+    #[error("the places are too far apart")]
+    TooFar,
+    #[error("there is no road near one of the places")]
+    NoRoad,
+    #[error("the places are not connected")]
+    NoRoute,
     #[error("the service sent an unexpected answer: {0}")]
     Unexpected(String),
 }
