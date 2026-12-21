@@ -33,13 +33,13 @@ pub struct Feature {
 
 /// The property names and values of a layer. Its features share them, because tiles repeat
 /// the same few values and carry every name in dozens of languages.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Table {
     keys: Vec<Box<str>>,
     values: Vec<Value>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Value {
     Text(Box<str>),
     Number(f64),
@@ -101,6 +101,16 @@ impl Feature {
             tags: (0..keys.len() as u32).map(|at| [at, at]).collect(),
             table: Arc::new(Table { keys, values }),
         }
+    }
+
+    /// Adds a number property.
+    pub fn with_number(mut self, key: &str, number: f64) -> Self {
+        let table = Arc::make_mut(&mut self.table);
+        table.keys.push(key.into());
+        table.values.push(Value::Number(number));
+        let at = table.keys.len() as u32 - 1;
+        self.tags.push([at, table.values.len() as u32 - 1]);
+        self
     }
 
     fn value(&self, key: &str) -> Option<&Value> {
