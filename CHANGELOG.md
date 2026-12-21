@@ -4,6 +4,17 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - Unreleased
+
+### Added
+
+- Favourites, with a note for each place.
+- Collections of places, with a colour, a name and a count.
+- Saved places are drawn on the map in the colour of their collection, and open with a
+  click.
+- Import places from GPX and GeoJSON files into a new collection, and export a collection
+  or the favourites to either format.
+
 ## [0.4.0] - Unreleased
 
 ### Added

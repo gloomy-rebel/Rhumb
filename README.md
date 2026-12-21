@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.0-6a4bc4" alt="Version 0.4.0">
+  <img src="https://img.shields.io/badge/version-0.5.0-6a4bc4" alt="Version 0.5.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -35,6 +35,8 @@ Rhumb draws, it is simply a straight line.
   the way, an elevation profile and every turn.
 - **Public transport.** Journeys with changes, line colours and platforms, and the next
   departures from any station. Times are shown as the clocks there show them.
+- **Keeps your places.** Favourites with notes, and collections in colours of your choice,
+  shared with other apps as GPX and GeoJSON files.
 - **Private.** No account and no tracking. Searches are only sent when you press Enter, and
   every service can be replaced or turned off. See [Privacy](#privacy).
 - **The same everywhere.** One design on Windows, Linux and macOS.
@@ -58,18 +60,22 @@ Rhumb draws, it is simply a straight line.
   <img src="docs/images/search.jpg" width="860" alt="Search results in Berlin">
 </p>
 
+<p align="center">
+  <img src="docs/images/library.jpg" width="860" alt="A favourite with a note, in the dark style">
+</p>
+
 ## Status
 
-Rhumb is young. Version 0.4 is a map to explore and search that finds the way, also by
-public transport. Saved places are next:
+Rhumb is young. Version 0.5 is a map to explore and search that finds the way, also by
+public transport, and keeps the places you save. Satellite view is next:
 
 | Version | Brings |
 |---|---|
 | 0.1 | The map, three styles, tiles kept on disk |
 | 0.2 | Search, place cards, pins and sharing |
 | 0.3 | Directions for driving, walking and cycling |
-| **0.4** | Public transport |
-| 0.5 | Favourites and collections |
+| 0.4 | Public transport |
+| **0.5** | Favourites and collections |
 | 0.6 to 0.9 | Satellite view, 3D and globe, offline areas, current location, installers |
 
 The [project plan](PLAN.md) has the details.
@@ -100,6 +106,9 @@ cargo run --release
 | Drop a pin | Right-click | |
 | Get directions | Click the arrow in the search bar, or *Directions* on a place | `D` |
 | See departures | Open a station or a stop | |
+| Save a place | *Save* or *Add to* on its card | |
+| See saved places | Click the search bar, or a coloured dot on the map | |
+| Import or export places | *Import* in the search bar's list, or *Export as* in a collection | |
 | Set a start, destination or stop | Click the map while the field is active, or right-click | |
 | Choose another route | Click it on the map or in the list | |
 | Move | Drag | Arrow keys |
@@ -154,7 +163,9 @@ it; for many journeys a day, use a MOTIS server of your own.
 
 ## Privacy
 
-Rhumb has no server of its own. These services receive a request when they are needed:
+Rhumb has no server of its own. Your favourites, collections and notes stay in
+`library.sqlite3` on your computer, and leave it only in files you export. These services
+receive a request when they are needed:
 
 | Service | When | What it is sent |
 |---|---|---|
