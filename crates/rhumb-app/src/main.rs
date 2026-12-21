@@ -7,6 +7,8 @@ mod directions;
 mod directions_view;
 mod finder;
 mod finder_view;
+mod library;
+mod library_view;
 mod map_view;
 mod settings;
 mod transit_view;

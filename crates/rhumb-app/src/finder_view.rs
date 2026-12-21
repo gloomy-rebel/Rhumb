@@ -28,7 +28,10 @@ impl App {
                 (bar, Some(body))
             }
             (None, Some(card)) => (self.bar(), Some(self.card(card))),
-            (None, None) => (self.bar(), self.list()),
+            (None, None) => match &self.library.shown {
+                Some(shown) => (self.shelf_bar(shown), Some(self.shelf_view(shown))),
+                None => (self.bar(), self.list()),
+            },
         };
         let mut panel = column![bar];
         if let Some(body) = body {
@@ -57,7 +60,8 @@ impl App {
         let tokens = self.tokens();
         let finder = &self.finder;
         let has_results = matches!(finder.list, List::Results(_));
-        let start: Element<_> = if finder.card.is_some() && has_results {
+        let has_shelf = self.library.shown.is_some();
+        let start: Element<_> = if finder.card.is_some() && (has_results || has_shelf) {
             icon_button(Icon::Back, 32.0, tokens, Message::Back.into())
         } else {
             container(Icon::Search.view(17.0, tokens.muted))
@@ -118,14 +122,22 @@ impl App {
 
     fn list(&self) -> Option<Element<'_, AppMessage>> {
         let finder = &self.finder;
-        list_rows(
+        let rows = list_rows(
             &finder.list,
             &finder.query,
             finder.highlighted,
             self.tokens(),
             |row| Message::Choose(row).into(),
             Some(Message::ClearRecent.into()),
-        )
+        );
+        // An empty field shows the library before the recent places.
+        let is_home = finder.is_open
+            && finder.query.trim().is_empty()
+            && matches!(finder.list, List::Suggestions(_));
+        if !is_home {
+            return rows;
+        }
+        Some(column![self.library_sections()].push(rows).into())
     }
 
     fn card<'a>(&'a self, card: &'a Card) -> Element<'a, AppMessage> {
@@ -155,7 +167,11 @@ impl App {
         content = content.push(title.spacing(3));
         let mut sections = column![container(content).padding(Padding::new(INSET).bottom(6))];
 
-        sections = sections.push(container(directions_button()).padding([4.0, INSET]));
+        let actions = row![directions_button(), self.save_buttons(place)].spacing(8);
+        sections = sections.push(container(actions).padding([4.0, INSET]));
+        if let Some(library) = self.card_library(place) {
+            sections = sections.push(container(library).padding(Padding::default().top(6)));
+        }
         match &card.departures {
             Lookup::Done(departures) => {
                 let departures = self.departures(departures);

@@ -234,6 +234,7 @@ impl Directions {
                 position: place.position.to_world(),
                 label: selected.then(|| place.name.as_str().into()),
                 selected,
+                tint: None,
             })
         };
         self.stops.iter().enumerate().filter_map(pin).collect()

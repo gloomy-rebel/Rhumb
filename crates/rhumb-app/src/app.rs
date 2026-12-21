@@ -3,6 +3,7 @@
 use crate::clock::Clock;
 use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
+use crate::library::{self, Shelves};
 use crate::map_view::Input;
 use crate::settings::{MapStyle, Settings, SettingsFile, View};
 use anyhow::{Context, Result};
@@ -42,6 +43,7 @@ pub enum Message {
     Key(keyboard::Event, bool),
     Find(finder::Message),
     Direct(directions::Message),
+    Shelve(library::Message),
     SystemTheme(theme::Mode),
     ZoomIn,
     ZoomOut,
@@ -79,6 +81,8 @@ pub struct App {
     pub units: Units,
     pub clock: Clock,
     pub finder: Finder,
+    /// Favourites and collections.
+    pub library: Shelves,
     /// Set while directions are open.
     pub directions: Option<Directions>,
     pub viewport: Viewport,
@@ -133,7 +137,7 @@ impl App {
                 Library::in_memory()?
             }
         };
-        let finder = Finder::new(&settings, &user_agent(), &language, library)?;
+        let finder = Finder::new(&settings, &user_agent(), &language)?;
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
             Source::new(config, cache)?,
@@ -157,6 +161,7 @@ impl App {
             units: Units::for_locale(&locale),
             clock: Clock::for_locale(&locale),
             finder,
+            library: Shelves::new(library),
             directions: None,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),
@@ -187,6 +192,7 @@ impl App {
             Message::Map(input) => task = self.map_input(input),
             Message::Find(message) => task = self.find(message),
             Message::Direct(message) => task = self.direct(message),
+            Message::Shelve(message) => task = self.shelve(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::Tick | Message::Retry => {}
             Message::Save => {
@@ -285,6 +291,9 @@ impl App {
                 }
                 if self.directions.is_some() {
                     return self.direct(directions::Message::Back);
+                }
+                if self.library.shown.is_some() && self.finder.card.is_none() {
+                    return self.shelve(library::Message::Back);
                 }
                 return self.find(finder::Message::Back);
             }

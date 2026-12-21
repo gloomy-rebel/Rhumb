@@ -9,7 +9,6 @@ use rhumb_render::{Hit, MapPlace, Pin};
 use rhumb_services::{
     Article, Departure, Error, Facts, Hours, Motis, Overpass, Photon, Place, Valhalla, Wikipedia,
 };
-use rhumb_store::Library;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,7 +60,15 @@ pub struct Finder {
     search: u64,
     opened: u64,
     pub services: Arc<Services>,
-    library: Library,
+    /// What each pin on the map stands for.
+    pins: Vec<PinTarget>,
+}
+
+#[derive(Debug, Clone)]
+enum PinTarget {
+    /// A search result, by its number.
+    Result(usize),
+    Place(Box<Place>),
 }
 
 pub enum List {
@@ -270,12 +277,7 @@ fn explain(error: &Error) -> String {
 }
 
 impl Finder {
-    pub fn new(
-        settings: &Settings,
-        user_agent: &str,
-        language: &str,
-        library: Library,
-    ) -> Result<Self, Error> {
+    pub fn new(settings: &Settings, user_agent: &str, language: &str) -> Result<Self, Error> {
         Ok(Self {
             is_open: false,
             query: String::new(),
@@ -287,15 +289,15 @@ impl Finder {
             search: 0,
             opened: 0,
             services: Arc::new(Services::new(settings, user_agent, language)?),
-            library,
+            pins: Vec::new(),
         })
     }
 
-    fn recent(&self) -> Vec<Place> {
-        self.library.recent().unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not read the recent places");
-            Vec::new()
-        })
+    /// Closes the card, so that answers about its place are ignored.
+    pub fn close_card(&mut self) {
+        if self.card.take().is_some() {
+            self.opened += 1;
+        }
     }
 
     fn rows(&self) -> usize {
@@ -338,6 +340,7 @@ impl App {
         match message {
             Message::Open => {
                 self.popover = None;
+                self.library.shown = None;
                 if self.directions.is_some() {
                     self.close_directions();
                 }
@@ -352,14 +355,15 @@ impl App {
                 return Task::batch([operation::focus(FIELD), operation::select_all(FIELD)]);
             }
             Message::Clear => {
+                self.library.shown = None;
                 self.finder.reset();
                 self.update_pins();
             }
             Message::Back => {
                 let has_results = matches!(self.finder.list, List::Results(_));
-                if self.finder.card.is_some() && has_results {
-                    self.finder.card = None;
-                    self.finder.opened += 1;
+                let has_shelf = self.library.shown.is_some();
+                if self.finder.card.is_some() && (has_results || has_shelf) {
+                    self.finder.close_card();
                 } else {
                     self.finder.reset();
                 }
@@ -391,6 +395,7 @@ impl App {
                 if let Some(card) = &mut self.finder.card {
                     card.place = (*place).clone();
                 }
+                self.card_opened();
                 self.remember(&place);
                 self.update_pins();
                 return self.load_details(&place);
@@ -473,9 +478,7 @@ impl App {
                 }
             }
             Message::ClearRecent => {
-                if let Err(error) = self.finder.library.clear_recent() {
-                    tracing::warn!(%error, "could not clear the recent places");
-                }
+                self.library.clear_recent();
                 self.suggest();
             }
             Message::OpenPage(address) => self.open_page(&address),
@@ -499,9 +502,10 @@ impl App {
             return self.click_for_directions(hit, position);
         }
         match hit {
-            Some(Hit::Pin(index)) => match &self.finder.list {
-                List::Results(places) if index < places.len() => self.choose(index),
-                _ => Task::none(),
+            Some(Hit::Pin(index)) => match self.finder.pins.get(index).cloned() {
+                Some(PinTarget::Result(index)) => self.choose(index),
+                Some(PinTarget::Place(place)) => self.open_saved(*place),
+                None => Task::none(),
             },
             Some(Hit::Place(place)) => {
                 self.leave_list();
@@ -554,7 +558,7 @@ impl App {
                 items.push(Suggestion { source, place });
             }
         };
-        let recent = self.finder.recent().into_iter();
+        let recent = self.library.recent().into_iter();
         if query.is_empty() {
             for place in recent.take(RECENT_SHOWN) {
                 add(Origin::Recent, place);
@@ -676,6 +680,15 @@ impl App {
         }
     }
 
+    /// Opens the card of a saved place, over the list it is in.
+    pub fn open_saved(&mut self, place: Place) -> Task<AppMessage> {
+        if self.library.shown.is_none() {
+            self.leave_list();
+        }
+        self.finder.query = place.name.clone();
+        self.open(place, None, true)
+    }
+
     /// Opens a card. Places that did not come from the search service are looked up first.
     fn open(&mut self, place: Place, unresolved: Option<Origin>, fly: bool) -> Task<AppMessage> {
         self.popover = None;
@@ -683,6 +696,7 @@ impl App {
         let opened = self.finder.opened;
         self.finder.is_open = false;
         self.finder.card = Some(Card::new(place.clone()));
+        self.card_opened();
         self.update_pins();
         if fly {
             let area = place.extent.unwrap_or([place.position; 2]);
@@ -787,34 +801,53 @@ impl App {
         if !self.settings.keep_recent {
             return;
         }
-        if let Err(error) = self.finder.library.add_recent(place) {
-            tracing::warn!(%error, "could not store a recent place");
-        }
+        self.library.add_recent(place);
     }
 
     pub fn update_pins(&mut self) {
+        self.finder.pins.clear();
         if let Some(directions) = &self.directions {
             self.map.set_pins(directions.pins());
             return;
         }
         let card = self.finder.card.as_ref().map(|card| &card.place);
+        let saved_tint = |place: &Place| {
+            let saved = self.library.saved_for(place)?;
+            Some(crate::library_view::pin_color(self.library.tint_of(saved)))
+        };
         let pin = |place: &Place, selected: bool| Pin {
             position: place.position.to_world(),
             label: selected.then(|| place.name.as_str().into()),
             selected,
+            tint: saved_tint(place),
         };
-        let mut pins: Vec<Pin> = match &self.finder.list {
-            List::Results(places) => places
-                .iter()
-                .map(|place| pin(place, card == Some(place)))
-                .collect(),
-            _ => Vec::new(),
+        let mut pins = Vec::new();
+        let mut targets = Vec::new();
+        // Saved places come first, so that they are drawn below the others.
+        let results: &[Place] = match &self.finder.list {
+            List::Results(places) => places,
+            _ => &[],
         };
+        for saved in &self.library.saved {
+            let place = &saved.place;
+            let elsewhere = card.is_some_and(|card| saved.is(card))
+                || results.iter().any(|result| saved.is(result));
+            if !elsewhere {
+                pins.push(pin(place, false));
+                targets.push(PinTarget::Place(Box::new(place.clone())));
+            }
+        }
+        for (index, place) in results.iter().enumerate() {
+            pins.push(pin(place, card == Some(place)));
+            targets.push(PinTarget::Result(index));
+        }
         if let Some(place) = card
             && !pins.iter().any(|pin| pin.selected)
         {
             pins.push(pin(place, true));
+            targets.push(PinTarget::Place(Box::new(place.clone())));
         }
+        self.finder.pins = targets;
         self.map.set_pins(pins);
     }
 
@@ -830,7 +863,7 @@ impl App {
         )
     }
 
-    fn show(&mut self, [a, b]: [LonLat; 2], closest: f64) {
+    pub fn show(&mut self, [a, b]: [LonLat; 2], closest: f64) {
         self.show_area(a.to_world(), b.to_world(), closest);
     }
 
