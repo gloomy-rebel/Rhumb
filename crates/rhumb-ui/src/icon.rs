@@ -49,6 +49,13 @@ pub enum Icon {
     Transit,
     Bus,
     Tram,
+    Star,
+    StarFilled,
+    Collection,
+    Import,
+    Export,
+    Note,
+    Trash,
 }
 
 impl Icon {
@@ -102,6 +109,13 @@ impl Icon {
             Self::Transit => artwork!("transit"),
             Self::Bus => artwork!("bus"),
             Self::Tram => artwork!("tram"),
+            Self::Star => artwork!("star"),
+            Self::StarFilled => artwork!("star-filled"),
+            Self::Collection => artwork!("collection"),
+            Self::Import => artwork!("import"),
+            Self::Export => artwork!("export"),
+            Self::Note => artwork!("note"),
+            Self::Trash => artwork!("trash"),
         }
     }
 
