@@ -11,6 +11,53 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "rhumb"
+path = "src/main.rs"
+
+# Installers, made with `cargo packager --release` from this folder.
+[package.metadata.packager]
+product-name = "Rhumb"
+identifier = "io.github.gloomyrebel.Rhumb"
+publisher = "Gloomy Rebel"
+copyright = "Copyright © 2026 Gloomy Rebel"
+category = "Travel"
+long-description = """
+Rhumb is a fast, private desktop maps app built on open map data. Search for places, \
+plan routes by car, bike, on foot or by public transport, save places in collections and \
+download areas to use without a network."""
+license-file = "../../LICENSE"
+before-packaging-command = "cargo build --release --locked -p rhumb-app"
+out-dir = "../../target/packages"
+binaries-dir = "../../target/release"
+binaries = [{ path = "rhumb", main = true }]
+icons = [
+    "../../assets/logo/icons/32x32.png",
+    "../../assets/logo/icons/32x32@2x.png",
+    "../../assets/logo/icons/128x128.png",
+    "../../assets/logo/icons/256x256.png",
+    "../../assets/logo/icons/512x512.png",
+    "../../assets/logo/icons/512x512@2x.png",
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+info-plist-path = "../../packaging/macos/Info.plist"
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+appdata-paths = ["$LOCALAPPDATA/gloomyrebel/Rhumb", "$APPDATA/gloomyrebel/Rhumb"]
+
+[package.metadata.packager.deb]
+depends = [
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libwayland-client0",
+    "libvulkan1 | libegl1",
+    "xdg-desktop-portal",
+]
+section = "utils"
+
 [dependencies]
 rhumb-geo.workspace = true
 rhumb-render.workspace = true
