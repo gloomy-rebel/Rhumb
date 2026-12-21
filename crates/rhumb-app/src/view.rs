@@ -116,7 +116,11 @@ impl App {
             None => space().into(),
         };
         let attribution = text_button(
-            "© OpenStreetMap · OpenMapTiles · OpenFreeMap",
+            if self.map.ground().has_imagery() {
+                "© OpenStreetMap · EOxCloudless 2016 by EOX · Copernicus Sentinel data 2016 & 2017"
+            } else {
+                "© OpenStreetMap · OpenMapTiles · OpenFreeMap"
+            },
             11.0,
             tokens.muted,
             tokens,
@@ -139,7 +143,10 @@ impl App {
 
     fn styles(&self) -> Element<'_, Message> {
         let tokens = self.tokens();
-        let choices = MapStyle::ALL.map(|style| {
+        let offered = MapStyle::ALL
+            .into_iter()
+            .filter(|style| self.has_imagery() || !style.ground().has_imagery());
+        let choices = offered.map(|style| {
             let mark: Element<_> = if style == self.settings.style {
                 Icon::Check.view(16.0, tokens.accent).into()
             } else {
@@ -154,7 +161,11 @@ impl App {
             .align_y(Center);
             list_button(content, tokens, Message::ChooseStyle(style))
         });
-        let content = column![heading("Map style", tokens), column(choices).spacing(1)].spacing(6);
+        let content = column![
+            heading("Map style", tokens),
+            column(choices.collect::<Vec<_>>()).spacing(1)
+        ]
+        .spacing(6);
         glass(&self.glass, 16.0, container(content).padding(9).width(214))
     }
 
@@ -171,6 +182,10 @@ impl App {
             ),
             link("OpenMapTiles", "https://www.openmaptiles.org/"),
             link("OpenFreeMap", "https://openfreemap.org/"),
+            link(
+                "EOxCloudless 2016 by EOX IT Services GmbH",
+                "https://cloudless.eox.at/"
+            ),
             link("Photon search by komoot", "https://photon.komoot.io/"),
             link("Valhalla routes by FOSSGIS", "https://www.fossgis.de/"),
             link(
@@ -183,8 +198,12 @@ impl App {
         ];
         let content = column![
             heading(concat!("Rhumb ", env!("CARGO_PKG_VERSION")), tokens),
-            container(note("Map, search, place details and type by:")).padding([0, 9]),
+            container(note("Map, imagery, search, place details and type by:")).padding([0, 9]),
             container(links).padding([0, 2]),
+            container(note(
+                "Imagery contains modified Copernicus Sentinel data 2016 & 2017 (CC BY 4.0)."
+            ))
+            .padding([0, 9]),
         ]
         .spacing(5);
         glass(&self.glass, 16.0, container(content).padding(9).width(240))
@@ -249,7 +268,20 @@ fn swatch<'a>(style: MapStyle) -> Element<'a, Message> {
         let c = &theme.colors;
         [c.land, c.wood, c.primary, c.water]
     };
-    let colors = if style == MapStyle::Automatic {
+    let colors = if style.ground().has_imagery() {
+        // Forest, fields, a road and the sea as they look from above.
+        let earth: [[u8; 3]; 4] = [
+            [0x2f, 0x4a, 0x2c],
+            [0x8a, 0x86, 0x5c],
+            [0xf4, 0xf1, 0xe8],
+            [0x1c, 0x3d, 0x5a],
+        ];
+        let road = if style == MapStyle::Hybrid { 2 } else { 1 };
+        let mut colors =
+            earth.map(|[r, g, b]| rhumb_render::Color([r, g, b].map(|v| f32::from(v) / 255.0)));
+        colors[2] = colors[road];
+        colors
+    } else if style == MapStyle::Automatic {
         let (day, night) = (stripes(&Theme::daylight()), stripes(&Theme::midnight()));
         [day[0], day[3], night[3], night[0]]
     } else {

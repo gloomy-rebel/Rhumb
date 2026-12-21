@@ -4076,6 +4076,7 @@ dependencies = [
  "directories",
  "glam 0.34.3",
  "iced",
+ "image",
  "jiff",
  "open",
  "rfd",

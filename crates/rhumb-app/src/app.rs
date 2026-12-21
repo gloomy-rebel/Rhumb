@@ -12,7 +12,7 @@ use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
 use iced::{Size, Subscription, Task, event, theme, time, window};
 use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
-use rhumb_render::{Frame, Map, TileData};
+use rhumb_render::{Frame, ImageTile, Map, TileData};
 use rhumb_store::Library;
 use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
 use rhumb_ui::{GlassLayer, Tokens};
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
+/// Imagery has a cache of its own, so that it cannot push out the map.
+const IMAGERY_CACHE_BYTES: i64 = 512 * 1024 * 1024;
 /// How long a new view has to wait before it is written to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// How Rhumb introduces itself to the services it uses.
@@ -34,6 +36,7 @@ const MIN_FRAME_TIME: Duration = Duration::from_millis(4);
 pub enum Message {
     Map(Input),
     TileReady(TileId, Arc<TileData>),
+    ImageReady(TileId, Arc<ImageTile>),
     /// The screen is ready for another picture.
     Tick,
     Retry,
@@ -91,6 +94,8 @@ pub struct App {
     last_frame: Instant,
     system_is_dark: bool,
     loader: TileLoader<TileData>,
+    /// Missing when imagery is turned off.
+    imagery: Option<TileLoader<ImageTile>>,
     settings_file: SettingsFile,
     /// Keeps downloads running for as long as the app does.
     _runtime: Runtime,
@@ -150,6 +155,17 @@ impl App {
                 finished,
             ))
         }));
+        let (imagery, images) = match imagery_loader(&runtime, &folders, &settings) {
+            Some((loader, finished)) => {
+                let images = Task::stream(stream::unfold(finished, |mut finished| async {
+                    let loaded = finished.recv().await?;
+                    let image = Message::ImageReady(loaded.id, Arc::new(loaded.value));
+                    Some((image, finished))
+                }));
+                (Some(loader), images)
+            }
+            None => (None, Task::none()),
+        };
 
         let now = Instant::now();
         let app = Self {
@@ -169,21 +185,31 @@ impl App {
             last_frame: now,
             system_is_dark: false,
             loader,
+            imagery,
             settings,
             settings_file,
             _runtime: runtime,
         };
+        let mut app = app;
+        app.apply_style();
         let theme = iced::system::theme().map(Message::SystemTheme);
-        Ok((app, Task::batch([tiles, theme])))
+        Ok((app, Task::batch([tiles, images, theme])))
     }
 
     pub fn tokens(&self) -> Tokens {
         Tokens::new(self.map.theme().dark)
     }
 
-    /// Whether the map service cannot be reached.
+    /// Whether the map service, or the imagery that is shown, cannot be reached.
     pub fn is_offline(&self) -> bool {
-        self.loader.is_failing()
+        let imagery_fails = self.map.ground().has_imagery()
+            && self.imagery.as_ref().is_some_and(TileLoader::is_failing);
+        self.loader.is_failing() || imagery_fails
+    }
+
+    /// Whether the satellite styles can be offered.
+    pub fn has_imagery(&self) -> bool {
+        self.imagery.is_some()
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -194,6 +220,7 @@ impl App {
             Message::Direct(message) => task = self.direct(message),
             Message::Shelve(message) => task = self.shelve(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
+            Message::ImageReady(id, image) => self.map.insert_image(id, image),
             Message::Tick | Message::Retry => {}
             Message::Save => {
                 self.save();
@@ -360,8 +387,12 @@ impl App {
     }
 
     fn apply_style(&mut self) {
-        let theme = self.settings.style.theme(self.system_is_dark);
-        self.map.set_theme(theme);
+        let mut style = self.settings.style;
+        if style.ground().has_imagery() && !self.has_imagery() {
+            style = MapStyle::Automatic;
+        }
+        self.map.set_theme(style.theme(self.system_is_dark));
+        self.map.set_ground(style.ground());
     }
 
     /// Moves the camera and prepares the next picture.
@@ -382,6 +413,9 @@ impl App {
         self.motion.step(&mut self.camera, self.viewport, seconds);
         self.loader
             .want(&self.map.missing_tiles(&self.camera, self.viewport));
+        if let Some(imagery) = &self.imagery {
+            imagery.want(&self.map.missing_images(&self.camera, self.viewport));
+        }
         let label_time = if self.motion.reduced {
             f32::INFINITY
         } else {
@@ -426,6 +460,53 @@ impl App {
         }
         Subscription::batch(active)
     }
+}
+
+type ImageLoader = (
+    TileLoader<ImageTile>,
+    tokio::sync::mpsc::UnboundedReceiver<rhumb_tiles::Loaded<ImageTile>>,
+);
+
+/// Loads imagery for the satellite styles, unless it is turned off.
+fn imagery_loader(
+    runtime: &Runtime,
+    folders: &ProjectDirs,
+    settings: &Settings,
+) -> Option<ImageLoader> {
+    let url = settings.imagery_service.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let cache = Cache::open(
+        &folders.cache_dir().join("imagery.sqlite3"),
+        IMAGERY_CACHE_BYTES,
+    )
+    .inspect_err(|error| tracing::warn!(%error, "imagery will not be kept on disk"))
+    .ok();
+    let config = SourceConfig {
+        url: url.to_owned(),
+        user_agent: user_agent(),
+    };
+    let source = Source::new(config, cache)
+        .inspect_err(|error| tracing::error!(%error, "imagery is turned off"))
+        .ok()?;
+    Some(TileLoader::raw(
+        runtime.handle().clone(),
+        source,
+        |_, data| decode_image(data),
+    ))
+}
+
+/// Reads a JPEG or PNG tile. The service sends nothing for places it has no imagery of.
+fn decode_image(data: &[u8]) -> Result<ImageTile, rhumb_tiles::Error> {
+    if data.is_empty() {
+        return Ok(ImageTile::empty());
+    }
+    let picture = image::load_from_memory(data)
+        .map_err(|error| rhumb_tiles::Error::Decode(error.to_string()))?
+        .to_rgba8();
+    let (width, height) = picture.dimensions();
+    Ok(ImageTile::new(width, height, picture.into_raw()))
 }
 
 fn window_action(action: WindowAction) -> Task<Message> {

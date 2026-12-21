@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use rhumb_geo::{Camera, LonLat};
-use rhumb_render::Theme;
+use rhumb_render::{Ground, Theme};
 use rhumb_services::{Avoid, Travel};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,10 @@ const SEARCH_SERVICE: &str = "https://photon.komoot.io";
 const DETAILS_SERVICE: &str = "https://overpass-api.de/api/interpreter";
 const ROUTE_SERVICE: &str = "https://valhalla1.openstreetmap.de";
 const TRANSIT_SERVICE: &str = "https://api.transitous.org";
+/// Sentinel-2 cloudless 2016, which is CC BY 4.0. Later years may not be used commercially,
+/// and the 2017 layer has no imagery in many places.
+const IMAGERY_SERVICE: &str =
+    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg";
 const WIKIPEDIA: &str = "https://{language}.wikipedia.org";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,7 +25,10 @@ pub struct Settings {
     pub style: MapStyle,
     /// TileJSON address of a vector tile service that follows the OpenMapTiles schema.
     pub map_service: String,
-    /// Address of a Photon server. Like the four below, it is turned off when empty.
+    /// Address of image tiles with `{z}`, `{x}` and `{y}`, for the satellite styles. Like the
+    /// services below, it is turned off when empty.
+    pub imagery_service: String,
+    /// Address of a Photon server.
     pub search_service: String,
     /// Address of an Overpass server, for opening hours and websites.
     pub details_service: String,
@@ -69,10 +76,21 @@ pub enum MapStyle {
     Daylight,
     Midnight,
     Quiet,
+    /// Imagery alone.
+    Satellite,
+    /// Imagery with roads and names.
+    Hybrid,
 }
 
 impl MapStyle {
-    pub const ALL: [Self; 4] = [Self::Automatic, Self::Daylight, Self::Midnight, Self::Quiet];
+    pub const ALL: [Self; 6] = [
+        Self::Automatic,
+        Self::Daylight,
+        Self::Midnight,
+        Self::Quiet,
+        Self::Satellite,
+        Self::Hybrid,
+    ];
 
     pub fn theme(self, system_is_dark: bool) -> Theme {
         match self {
@@ -80,6 +98,15 @@ impl MapStyle {
             Self::Automatic | Self::Daylight => Theme::daylight(),
             Self::Midnight => Theme::midnight(),
             Self::Quiet => Theme::quiet(),
+            Self::Satellite | Self::Hybrid => Theme::satellite(),
+        }
+    }
+
+    pub fn ground(self) -> Ground {
+        match self {
+            Self::Satellite => Ground::Satellite,
+            Self::Hybrid => Ground::Hybrid,
+            _ => Ground::Map,
         }
     }
 
@@ -89,6 +116,8 @@ impl MapStyle {
             Self::Daylight => "Daylight",
             Self::Midnight => "Midnight",
             Self::Quiet => "Quiet",
+            Self::Satellite => "Satellite",
+            Self::Hybrid => "Hybrid",
         }
     }
 }
@@ -98,6 +127,7 @@ impl Default for Settings {
         Self {
             style: MapStyle::default(),
             map_service: MAP_SERVICE.to_owned(),
+            imagery_service: IMAGERY_SERVICE.to_owned(),
             search_service: SEARCH_SERVICE.to_owned(),
             details_service: DETAILS_SERVICE.to_owned(),
             route_service: ROUTE_SERVICE.to_owned(),
