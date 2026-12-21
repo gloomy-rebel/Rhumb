@@ -1,0 +1,82 @@
+name: Release
+
+# Builds the installers for a version tag such as v0.9.0, or by hand from the Actions tab.
+# A tag also gets a draft release with the installers, to be checked and published by hand.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGER_VERSION: "0.11.8"
+
+jobs:
+  package:
+    name: Package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple silicon
+            os: macos-latest
+            formats: app,dmg
+          - name: macOS Intel
+            os: macos-13
+            formats: app,dmg
+          - name: Windows
+            os: windows-latest
+            formats: nsis
+          - name: Linux
+            os: ubuntu-22.04
+            formats: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - name: Install the pinned toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version ${{ env.PACKAGER_VERSION }} --locked
+      - name: Make the installers
+        working-directory: crates/rhumb-app
+        # AppImage tools run without FUSE on the build machines.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager --release --formats ${{ matrix.formats }}
+      - name: Keep the installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: rhumb-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            target/packages/*.dmg
+            target/packages/*-setup.exe
+            target/packages/*.deb
+            target/packages/*.AppImage
+
+  draft:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" installers/*
+          --repo "$GITHUB_REPOSITORY" --draft --title "Rhumb ${GITHUB_REF_NAME#v}"
+          --notes "See CHANGELOG.md for what changed. The installers are not signed yet."
