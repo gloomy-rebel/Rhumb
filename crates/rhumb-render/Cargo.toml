@@ -27,6 +27,7 @@ tracing.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 anyhow.workspace = true
 image.workspace = true
 tokio.workspace = true

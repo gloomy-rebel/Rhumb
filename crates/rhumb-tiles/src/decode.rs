@@ -266,6 +266,18 @@ fn decode_shape(commands: &[u8], scale: f32) -> Result<Vec<Vec<Point>>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A damaged tile is refused or read in part, but never stops the app.
+        #[test]
+        fn any_bytes_can_be_decoded(data in proptest::collection::vec(any::<u8>(), 0..400)) {
+            let _ = VectorTile::decode(&data);
+            let _ = decode_layer(&data);
+            let _ = decode_feature(&data, 1.0, &Arc::default());
+            let _ = decode_shape(&data, 1.0);
+        }
+    }
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
 

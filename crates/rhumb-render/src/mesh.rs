@@ -142,7 +142,10 @@ impl Builder {
                 [first, middle @ .., last] if first == last => &ring[..=middle.len()],
                 ring => ring,
             };
-            let mut points = ring.iter().map(|p| point(p[0] * UNITS, p[1] * UNITS));
+            let mut points = ring.iter().map(|p| {
+                let [x, y] = p.map(|v| within_reach(v) * UNITS);
+                point(x, y)
+            });
             let Some(first) = points.next().filter(|_| ring.len() >= 3) else {
                 continue;
             };
@@ -195,7 +198,7 @@ impl Builder {
     ) {
         let long = |builder: &Self, from: u32, to: u32| {
             let [p, q] = [from, to].map(|i| builder.vertices[i as usize].position);
-            let (dx, dy) = (f32::from(p[0] - q[0]), f32::from(p[1] - q[1]));
+            let [dx, dy] = [0, 1].map(|axis| f32::from(p[axis]) - f32::from(q[axis]));
             dx.hypot(dy) > longest
         };
         let mut middle = |builder: &mut Self, from: u32, to: u32| {
@@ -285,7 +288,8 @@ impl Builder {
 
     /// Builds a line whose width is decided later, by moving vertices along their normals.
     fn line(&mut self, kind: Kind, line: &[Point], round_ends: bool) {
-        let mut points = line.to_vec();
+        // Vertices reach no further than this, so longer lines would only cost memory.
+        let mut points: Vec<Point> = line.iter().map(|p| p.map(within_reach)).collect();
         points.dedup();
         if let Some(longest) = self.longest {
             points = densify(&points, longest / UNITS);
@@ -390,6 +394,16 @@ fn densify(points: &[Point], longest: f32) -> Vec<Point> {
     out
 }
 
+/// Keeps a coordinate where a vertex can be, up to four tiles away.
+fn within_reach(value: f32) -> f32 {
+    const REACH: f32 = 32767.0 / UNITS;
+    if value.is_finite() {
+        value.clamp(-REACH, REACH)
+    } else {
+        0.0
+    }
+}
+
 fn to_unit(value: f32) -> i16 {
     value.round().clamp(-32768.0, 32767.0) as i16
 }
@@ -476,6 +490,8 @@ fn classify(layer: &str, feature: &Feature) -> Option<Kind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
     use rhumb_tiles::Layer;
 
     fn mesh(layer: &str, geometry: Geometry, class: &str) -> TileMesh {
@@ -496,6 +512,38 @@ mod tests {
 
     fn square(min: f32, max: f32) -> Vec<Point> {
         vec![[min, min], [max, min], [max, max], [min, max], [min, min]]
+    }
+
+    proptest! {
+        /// Whatever a damaged tile says, building it neither fails nor runs away.
+        #[test]
+        fn any_shape_can_be_built(
+            points in vec([any::<f32>(), any::<f32>()], 0..12),
+            z in 0u8..=14,
+        ) {
+            for geometry in [
+                Geometry::Lines(vec![points.clone()]),
+                Geometry::Rings(vec![points.clone()]),
+            ] {
+                for layer in ["water", "transportation", "building"] {
+                    let mesh = mesh_at(layer, geometry.clone(), "motorway", z);
+                    prop_assert!(mesh.vertices.len() < 500_000);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn far_away_points_do_not_fill_the_memory() {
+        let line = vec![[0.0, 0.0], [1e6, 1e6]];
+        let mesh = mesh_at("transportation", Geometry::Lines(vec![line]), "motorway", 4);
+        assert!(mesh.vertices.len() < 10_000, "{}", mesh.vertices.len());
+    }
+
+    #[test]
+    fn edges_across_the_whole_range_are_split() {
+        let mesh = mesh_at("water", Geometry::Rings(vec![square(-4.0, 4.0)]), "lake", 4);
+        assert!(mesh.range(Kind::Water).len() / 3 > 1000);
     }
 
     #[test]
