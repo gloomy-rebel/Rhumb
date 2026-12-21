@@ -13,11 +13,70 @@ use lru::LruCache;
 use rhumb_geo::{Camera, TileId, UnwrappedTile, Viewport, World};
 use rhumb_tiles::{Point, VectorTile};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The deepest zoom level at which the map service offers tiles.
 const MAX_TILE_ZOOM: u8 = 14;
+/// Imagery of about 10 m per pixel shows nothing new beyond this level.
+const MAX_IMAGE_ZOOM: u8 = 14;
 /// Tiles that are not on the screen are dropped beyond this many bytes.
 const MEMORY_BUDGET: usize = 96 * 1024 * 1024;
+const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
+/// How opaque roads are when drawn over imagery.
+const HYBRID_ROADS: f32 = 0.8;
+
+/// What the ground is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ground {
+    /// Areas, roads and labels from the vector tiles.
+    #[default]
+    Map,
+    /// Imagery alone.
+    Satellite,
+    /// Imagery with roads and labels.
+    Hybrid,
+}
+
+impl Ground {
+    pub fn has_imagery(self) -> bool {
+        self != Self::Map
+    }
+
+    fn has_vectors(self) -> bool {
+        self != Self::Satellite
+    }
+}
+
+/// A picture of the ground in one tile, as RGBA pixels.
+#[derive(Debug)]
+pub struct ImageTile {
+    pub(crate) id: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) pixels: Vec<u8>,
+}
+
+impl ImageTile {
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        debug_assert_eq!(pixels.len(), (width * height * 4) as usize);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// Stands for a tile the service does not have.
+    pub fn empty() -> Self {
+        Self::new(0, 0, Vec::new())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pixels.is_empty()
+    }
+}
 
 /// A tile that is ready to be drawn.
 #[derive(Debug)]
@@ -89,6 +148,9 @@ pub struct Map {
     tiles: LruCache<TileId, Arc<TileData>>,
     /// Size of all tiles in memory.
     bytes: usize,
+    ground: Ground,
+    images: LruCache<TileId, Arc<ImageTile>>,
+    image_bytes: usize,
     atlas: SharedAtlas,
     typesetter: Typesetter,
     placer: Placer,
@@ -103,15 +165,16 @@ pub struct Frame {
     pub(crate) theme: Arc<Theme>,
     pub(crate) paints: Vec<(Kind, Paint)>,
     pub(crate) tiles: Vec<DrawnTile>,
+    pub(crate) images: Vec<DrawnTile<ImageTile>>,
     pub(crate) routes: Vec<RouteVertex>,
     pub(crate) instances: Vec<Instance>,
     pub(crate) atlas: SharedAtlas,
 }
 
 /// A tile and where it goes on the screen.
-#[derive(Debug, Clone)]
-pub(crate) struct DrawnTile {
-    pub data: Arc<TileData>,
+#[derive(Debug)]
+pub(crate) struct DrawnTile<T = TileData> {
+    pub data: Arc<T>,
     tile: UnwrappedTile,
     /// Screen position of the top-left corner.
     pub origin: Vec2,
@@ -122,10 +185,19 @@ pub(crate) struct DrawnTile {
     pub clip: [f32; 4],
 }
 
-impl DrawnTile {
+impl<T> Clone for DrawnTile<T> {
+    fn clone(&self) -> Self {
+        Self {
+            data: Arc::clone(&self.data),
+            ..*self
+        }
+    }
+}
+
+impl<T> DrawnTile<T> {
     fn new(
         tile: UnwrappedTile,
-        data: Arc<TileData>,
+        data: Arc<T>,
         clip: [f32; 4],
         camera: &Camera,
         viewport: Viewport,
@@ -140,10 +212,6 @@ impl DrawnTile {
             down: right.perp().as_vec2(),
             clip,
         }
-    }
-
-    pub fn size(&self) -> f32 {
-        self.right.length()
     }
 
     pub fn project(&self, point: Point) -> Vec2 {
@@ -178,6 +246,9 @@ impl Map {
             theme: Arc::new(theme),
             tiles: LruCache::unbounded(),
             bytes: 0,
+            ground: Ground::Map,
+            images: LruCache::unbounded(),
+            image_bytes: 0,
             typesetter: Typesetter::new(atlas.clone()),
             atlas,
             placer: Placer::default(),
@@ -193,6 +264,32 @@ impl Map {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = Arc::new(theme);
+    }
+
+    pub fn ground(&self) -> Ground {
+        self.ground
+    }
+
+    pub fn set_ground(&mut self, ground: Ground) {
+        self.ground = ground;
+    }
+
+    pub fn insert_image(&mut self, id: TileId, image: impl Into<Arc<ImageTile>>) {
+        let image = image.into();
+        self.image_bytes += image.pixels.len();
+        if let Some(replaced) = self.images.put(id, image) {
+            self.image_bytes -= replaced.pixels.len();
+        }
+    }
+
+    /// Imagery that should be loaded for this view, most important first.
+    pub fn missing_images(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
+        if !self.ground.has_imagery() {
+            return Vec::new();
+        }
+        let mut wanted = wanted(camera, viewport, MAX_IMAGE_ZOOM);
+        wanted.retain(|id| !self.images.contains(id));
+        wanted
     }
 
     /// Replaces all pins.
@@ -310,25 +407,11 @@ impl Map {
 
     /// Tiles that should be loaded for this view, most important first.
     pub fn missing_tiles(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
-        let mut wanted = self.wanted_tiles(camera, viewport);
-        wanted.retain(|id| !self.tiles.contains(id));
-        wanted
-    }
-
-    /// Every tile that is useful for this view.
-    fn wanted_tiles(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
-        let visible = camera.visible_tiles(viewport, MAX_TILE_ZOOM);
-        // Coarser tiles fill the gaps while zooming out or moving quickly.
-        let overview = visible.iter().filter_map(|tile| {
-            let id = tile.id;
-            (id.z >= 3).then(|| TileId::new(id.z - 3, id.x >> 3, id.y >> 3))
-        });
-        let mut wanted: Vec<TileId> = Vec::new();
-        for id in visible.iter().map(|tile| tile.id).chain(overview) {
-            if !wanted.contains(&id) {
-                wanted.push(id);
-            }
+        if !self.ground.has_vectors() {
+            return Vec::new();
         }
+        let mut wanted = wanted(camera, viewport, MAX_TILE_ZOOM);
+        wanted.retain(|id| !self.tiles.contains(id));
         wanted
     }
 
@@ -337,13 +420,36 @@ impl Map {
     /// Pass infinity as `seconds` to skip animations.
     pub fn frame(&mut self, camera: &Camera, viewport: Viewport, seconds: f32) -> (Frame, bool) {
         self.typesetter.make_room();
-        let tiles = self.drawn_tiles(camera, viewport);
-        let wanted = self.wanted_tiles(camera, viewport);
-        for id in &wanted {
-            // Overview tiles are not drawn, but would be loaded again right away if dropped.
-            self.tiles.promote(id);
-        }
-        self.forget_old_tiles(wanted.len() + tiles.len());
+        let tiles = if self.ground.has_vectors() {
+            let tiles = cover(&mut self.tiles, camera, viewport, MAX_TILE_ZOOM, |_| true);
+            let wanted = wanted(camera, viewport, MAX_TILE_ZOOM);
+            for id in &wanted {
+                // Overview tiles are not drawn, but would be loaded again right away if dropped.
+                self.tiles.promote(id);
+            }
+            self.forget_old_tiles(wanted.len() + tiles.len());
+            tiles
+        } else {
+            Vec::new()
+        };
+        let images = if self.ground.has_imagery() {
+            let usable = |image: &ImageTile| !image.is_empty();
+            let images = cover(&mut self.images, camera, viewport, MAX_IMAGE_ZOOM, usable);
+            let wanted = wanted(camera, viewport, MAX_IMAGE_ZOOM);
+            for id in &wanted {
+                self.images.promote(id);
+            }
+            let keep = wanted.len() + images.len();
+            while self.image_bytes > IMAGE_BUDGET && self.images.len() > keep {
+                match self.images.pop_lru() {
+                    Some((_, image)) => self.image_bytes -= image.pixels.len(),
+                    None => break,
+                }
+            }
+            images
+        } else {
+            Vec::new()
+        };
         let zoom = camera.zoom as f32;
         let pins = self.placed_pins(camera, viewport);
         let scene = Scene {
@@ -358,10 +464,24 @@ impl Map {
         let routes = self
             .route_painter
             .draw(&self.routes, camera, viewport, &self.theme);
+        let mut paints = paints(&self.theme, zoom);
+        if self.ground == Ground::Hybrid {
+            // Over imagery only what cannot be seen on it is drawn.
+            paints.retain(|(kind, _)| {
+                matches!(
+                    kind,
+                    Kind::Road(..) | Kind::Ferry | Kind::RegionBoundary | Kind::CountryBoundary
+                )
+            });
+            for (_, paint) in &mut paints {
+                paint.color[3] *= HYBRID_ROADS;
+            }
+        }
         let frame = Frame {
             theme: Arc::clone(&self.theme),
-            paints: paints(&self.theme, zoom),
+            paints,
             tiles,
+            images,
             routes,
             instances,
             atlas: self.atlas.clone(),
@@ -369,47 +489,73 @@ impl Map {
         (frame, animating)
     }
 
+    #[cfg(test)]
     fn drawn_tiles(&mut self, camera: &Camera, viewport: Viewport) -> Vec<DrawnTile> {
-        const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-        let mut drawn = Vec::new();
-        for tile in camera.visible_tiles(viewport, MAX_TILE_ZOOM) {
-            let mut add = |id: TileId, data: &Arc<TileData>, clip| {
-                let tile = UnwrappedTile { id, ..tile };
-                drawn.push(DrawnTile::new(
-                    tile,
-                    Arc::clone(data),
-                    clip,
-                    camera,
-                    viewport,
-                ));
-            };
-            if let Some(data) = self.tiles.get(&tile.id) {
-                add(tile.id, data, WHOLE);
-                continue;
-            }
-            // Until the right tile arrives, show finer ones or part of a coarser one.
-            let children = tile.id.children();
-            if children.iter().all(|child| self.tiles.contains(child)) {
-                for child in children {
-                    if let Some(data) = self.tiles.get(&child) {
-                        add(child, data, WHOLE);
-                    }
-                }
-                continue;
-            }
-            let mut ancestor = tile.id.parent();
-            while let Some(id) = ancestor {
-                if let (Some(data), Some((x, y, size))) = (self.tiles.get(&id), tile.id.within(id))
-                {
-                    let clip = [x, y, x + size, y + size].map(|v| v as f32);
-                    add(id, data, clip);
-                    break;
-                }
-                ancestor = id.parent();
-            }
-        }
-        drawn
+        cover(&mut self.tiles, camera, viewport, MAX_TILE_ZOOM, |_| true)
     }
+}
+
+/// Every tile that is useful for this view, most important first.
+fn wanted(camera: &Camera, viewport: Viewport, deepest: u8) -> Vec<TileId> {
+    let visible = camera.visible_tiles(viewport, deepest);
+    // Coarser tiles fill the gaps while zooming out or moving quickly.
+    let overview = visible.iter().filter_map(|tile| {
+        let id = tile.id;
+        (id.z >= 3).then(|| TileId::new(id.z - 3, id.x >> 3, id.y >> 3))
+    });
+    let mut wanted: Vec<TileId> = Vec::new();
+    for id in visible.iter().map(|tile| tile.id).chain(overview) {
+        if !wanted.contains(&id) {
+            wanted.push(id);
+        }
+    }
+    wanted
+}
+
+/// The loaded tiles that cover the view, using finer or coarser ones where tiles are missing.
+fn cover<T>(
+    loaded: &mut LruCache<TileId, Arc<T>>,
+    camera: &Camera,
+    viewport: Viewport,
+    deepest: u8,
+    usable: impl Fn(&T) -> bool,
+) -> Vec<DrawnTile<T>> {
+    const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let mut drawn = Vec::new();
+    for tile in camera.visible_tiles(viewport, deepest) {
+        let mut add = |id: TileId, data: Arc<T>, clip| {
+            let tile = UnwrappedTile { id, ..tile };
+            drawn.push(DrawnTile::new(tile, data, clip, camera, viewport));
+        };
+        let mut get = |id: &TileId| loaded.get(id).filter(|data| usable(data)).cloned();
+        if let Some(data) = get(&tile.id) {
+            add(tile.id, data, WHOLE);
+            continue;
+        }
+        // Until the right tile arrives, show finer ones or part of a coarser one.
+        let children: Vec<_> = tile
+            .id
+            .children()
+            .iter()
+            .map(|child| (*child, get(child)))
+            .collect();
+        if children.iter().all(|(_, data)| data.is_some()) {
+            for (child, data) in children {
+                add(child, data.expect("checked above"), WHOLE);
+            }
+            continue;
+        }
+        let mut ancestor = tile.id.parent();
+        while let Some(id) = ancestor {
+            if let (Some(data), Some((x, y, size))) = (get(&id), tile.id.within(id)) {
+                let clip = [x, y, x + size, y + size].map(|v| v as f32);
+                add(id, data, clip);
+                break;
+            }
+            ancestor = id.parent();
+        }
+    }
+    drawn
 }
 
 #[cfg(test)]
@@ -460,6 +606,45 @@ mod tests {
         let drawn = map.drawn_tiles(&camera, VIEW);
         assert_eq!(drawn[0].clip, [0.0, 0.0, 1.0, 1.0]);
         assert!(!map.missing_tiles(&camera, VIEW).contains(&missing[0]));
+    }
+
+    #[test]
+    fn imagery_is_loaded_only_when_shown_and_gaps_are_filled() {
+        let camera = Camera::new(LonLat::new(13.4, 52.5), 16.0);
+        let mut map = Map::new(Theme::daylight());
+        assert!(map.missing_images(&camera, VIEW).is_empty());
+
+        map.set_ground(Ground::Satellite);
+        assert!(map.missing_tiles(&camera, VIEW).is_empty());
+        let missing = map.missing_images(&camera, VIEW);
+        // Imagery shows nothing new after level 14, so it is only enlarged.
+        assert!(missing.iter().all(|id| id.z <= 14));
+        assert!(missing.iter().any(|id| id.z == 14));
+
+        let coarse = missing.iter().copied().find(|id| id.z == 11).unwrap();
+        map.insert_image(coarse, ImageTile::new(1, 1, vec![9, 9, 9, 255]));
+        // A tile the service does not have is not drawn, so the coarse one shows instead.
+        map.insert_image(missing[0], ImageTile::empty());
+        let (frame, _) = map.frame(&camera, VIEW, f32::INFINITY);
+        assert!(frame.tiles.is_empty());
+        assert!(!frame.images.is_empty());
+        assert!(
+            frame
+                .images
+                .iter()
+                .all(|image| image.data.pixels == [9, 9, 9, 255])
+        );
+
+        map.set_ground(Ground::Hybrid);
+        assert!(!map.missing_tiles(&camera, VIEW).is_empty());
+        let (frame, _) = map.frame(&camera, VIEW, f32::INFINITY);
+        assert!(!frame.paints.is_empty());
+        assert!(
+            frame
+                .paints
+                .iter()
+                .all(|(kind, _)| !matches!(kind, Kind::Water | Kind::Building))
+        );
     }
 
     #[test]

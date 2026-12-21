@@ -126,6 +126,11 @@ impl Theme {
         Self::built_in(include_str!("../../../assets/styles/midnight.toml"))
     }
 
+    /// Light labels and roads that stand out on imagery.
+    pub fn satellite() -> Self {
+        Self::built_in(include_str!("../../../assets/styles/satellite.toml"))
+    }
+
     /// Low-contrast style that keeps the map in the background.
     pub fn quiet() -> Self {
         Self::built_in(include_str!("../../../assets/styles/quiet.toml"))
@@ -145,6 +150,7 @@ mod tests {
         assert!(!Theme::daylight().dark);
         assert!(Theme::midnight().dark);
         assert!(!Theme::quiet().dark);
+        assert!(Theme::satellite().dark);
     }
 
     #[test]

@@ -74,6 +74,16 @@ struct GpuTilePlace {
     clip: [f32; 4],
 }
 
+/// Where an image tile goes, as one instance.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuImagePlace {
+    right: [f32; 2],
+    down: [f32; 2],
+    origin: [f32; 2],
+    clip: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuPanel {
@@ -113,6 +123,11 @@ pub struct Renderer {
     map_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<u64, GpuMesh>,
     commands: Vec<DrawCommand>,
+    image_pipeline: wgpu::RenderPipeline,
+    images: HashMap<u64, GpuImage>,
+    /// The image drawn by each instance in `image_places`.
+    image_commands: Vec<u64>,
+    image_places: Growing,
 
     route_pipeline: wgpu::RenderPipeline,
     routes: Growing,
@@ -142,6 +157,12 @@ pub struct Renderer {
 struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    used: u64,
+}
+
+#[derive(Debug)]
+struct GpuImage {
+    group: wgpu::BindGroup,
     used: u64,
 }
 
@@ -313,6 +334,25 @@ impl Renderer {
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             },
         );
+        let image_pipeline = pipeline(
+            device,
+            &PipelineOptions {
+                shader: wgpu::include_wgsl!("shaders/image.wgsl"),
+                fragment: "fragment",
+                layouts: &[&globals_layout, &texture_layout],
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: size_of::<GpuImagePlace>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4
+                    ],
+                }],
+                strip: true,
+                samples: SAMPLES,
+                format: SCENE_FORMAT,
+                blend: None,
+            },
+        );
         let route_pipeline = pipeline(
             device,
             &PipelineOptions {
@@ -388,6 +428,10 @@ impl Renderer {
             map_pipeline,
             meshes: HashMap::new(),
             commands: Vec::new(),
+            image_pipeline,
+            images: HashMap::new(),
+            image_commands: Vec::new(),
+            image_places: Growing::new(device, wgpu::BufferUsages::VERTEX),
             route_pipeline,
             routes: Growing::new(device, wgpu::BufferUsages::VERTEX),
             route_vertices: 0,
@@ -454,18 +498,42 @@ impl Renderer {
 
     fn prepare_tiles(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
         let stride = self.place_stride as usize;
-        let mut places = vec![0; stride * frame.tiles.len()];
+        let mut places = vec![0; stride * frame.tiles.len().max(1)];
         for (tile, bytes) in frame.tiles.iter().zip(places.chunks_mut(stride)) {
             let place = GpuTilePlace {
                 right: tile.right.into(),
                 down: tile.down.into(),
                 origin: tile.origin.into(),
-                size: tile.size(),
+                size: tile.right.length(),
                 padding: 0.0,
                 clip: tile.clip,
             };
             bytes[..size_of::<GpuTilePlace>()].copy_from_slice(bytemuck::bytes_of(&place));
-
+        }
+        let image_places: Vec<GpuImagePlace> = frame
+            .images
+            .iter()
+            .map(|image| GpuImagePlace {
+                right: image.right.into(),
+                down: image.down.into(),
+                origin: image.origin.into(),
+                clip: image.clip,
+            })
+            .collect();
+        self.image_places
+            .write(device, queue, bytemuck::cast_slice(&image_places));
+        self.image_commands = frame.images.iter().map(|image| image.data.id).collect();
+        for image in &frame.images {
+            let data = &image.data;
+            if !self.images.contains_key(&data.id) {
+                let group = self.upload_image(device, queue, data);
+                self.images.insert(data.id, GpuImage { group, used: 0 });
+            }
+            if let Some(uploaded) = self.images.get_mut(&data.id) {
+                uploaded.used = self.frame;
+            }
+        }
+        for tile in &frame.tiles {
             let mesh = &tile.data.mesh;
             let frame = self.frame;
             self.meshes
@@ -490,6 +558,7 @@ impl Renderer {
         }
         let oldest = self.frame.saturating_sub(TILE_LIFETIME);
         self.meshes.retain(|_, mesh| mesh.used >= oldest);
+        self.images.retain(|_, image| image.used >= oldest);
 
         self.commands.clear();
         for (paint, (kind, _)) in frame.paints.iter().take(MAX_PAINTS).enumerate() {
@@ -505,6 +574,41 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    fn upload_image(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &crate::map::ImageTile,
+    ) -> wgpu::BindGroup {
+        let size = (image.width.max(1), image.height.max(1));
+        // The colours are drawn as they are stored, like those of the styles.
+        let picture = device.create_texture(&texture(
+            "rhumb image",
+            size,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        ));
+        if !image.pixels.is_empty() {
+            queue.write_texture(
+                picture.as_image_copy(),
+                &image.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(image.width * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: image.width,
+                    height: image.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = picture.create_view(&Default::default());
+        texture_group(device, &self.texture_layout, &self.sampler, &view, None)
     }
 
     fn prepare_atlas(&mut self, queue: &wgpu::Queue, frame: &Frame) {
@@ -591,6 +695,16 @@ impl Renderer {
                 wgpu::LoadOp::Clear(self.background),
             );
             pass.set_bind_group(0, &self.globals_group, &[]);
+            if !self.image_commands.is_empty() {
+                pass.set_pipeline(&self.image_pipeline);
+                pass.set_vertex_buffer(0, self.image_places.buffer.slice(..));
+                for (index, id) in (0..).zip(&self.image_commands) {
+                    if let Some(image) = self.images.get(id) {
+                        pass.set_bind_group(1, &image.group, &[]);
+                        pass.draw(0..4, index..index + 1);
+                    }
+                }
+            }
             pass.set_pipeline(&self.map_pipeline);
             let mut bound = None;
             for command in &self.commands {
