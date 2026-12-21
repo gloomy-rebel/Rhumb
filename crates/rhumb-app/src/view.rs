@@ -37,9 +37,15 @@ impl App {
         .height(Fill);
 
         let mut layers = stack![Element::from(map).map(Message::Map)];
+        if let Some(marker) = self.location_marker() {
+            layers = layers.push(marker);
+        }
         layers = layers.push(self.bottom_left()).push(self.bottom_right());
         if self.is_offline() && !self.offline.choosing {
             layers = layers.push(self.offline_notice());
+        }
+        if let Some(problem) = self.location_problem() {
+            layers = layers.push(problem);
         }
         if OWN_WINDOW_CONTROLS {
             layers = layers.push(self.title_bar());
@@ -130,7 +136,28 @@ impl App {
                 left
             ),
         ];
+        let locate_tip = match self.location.as_ref().map(|location| location.status) {
+            Some(rhumb_location::Status::Found(_)) => "Go to my location",
+            Some(rhumb_location::Status::Waiting) => "Finding your location…",
+            Some(_) => "Hide the message",
+            None => "Show my location",
+        };
+        let locate_colour = if self.location.as_ref().is_some_and(|l| l.fix().is_some()) {
+            tokens.accent
+        } else {
+            tokens.text
+        };
+        let locate = button(container(Icon::Locate.view(19.0, locate_colour)).center(CONTROL))
+            .padding(0)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then_some(Background::Color(tokens.hover)),
+                border: Border::default().rounded(11),
+                ..button::Style::default()
+            })
+            .on_press(Message::Locate);
         let controls = column![
+            group(tip(locate, locate_tip, left)),
             group(tip(north, "Face north", left)),
             group(tip(tilt, tilt_tip, left)),
             single(Icon::Layers, "Map style", Message::Toggle(Popover::Styles)),

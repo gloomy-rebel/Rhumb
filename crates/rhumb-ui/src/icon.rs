@@ -57,6 +57,7 @@ pub enum Icon {
     Note,
     Trash,
     Map,
+    Locate,
 }
 
 impl Icon {
@@ -118,6 +119,7 @@ impl Icon {
             Self::Note => artwork!("note"),
             Self::Trash => artwork!("trash"),
             Self::Map => artwork!("map"),
+            Self::Locate => artwork!("locate"),
         }
     }
 

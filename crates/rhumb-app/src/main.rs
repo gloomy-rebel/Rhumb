@@ -9,6 +9,7 @@ mod finder;
 mod finder_view;
 mod library;
 mod library_view;
+mod location;
 mod map_view;
 mod offline;
 mod settings;

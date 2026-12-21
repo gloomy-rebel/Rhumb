@@ -4,6 +4,7 @@ use crate::clock::Clock;
 use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
 use crate::library::{self, Shelves};
+use crate::location::Location;
 use crate::map_view::Input;
 use crate::offline::{self, Offline};
 use crate::settings::{MapStyle, Settings, SettingsFile, View};
@@ -60,6 +61,10 @@ pub enum Message {
     SystemTheme(theme::Mode),
     ZoomIn,
     ZoomOut,
+    /// Shows where the computer is, goes back there, or stops showing it.
+    Locate,
+    /// Time to read the latest position.
+    LocationTick,
     FaceNorth,
     Toggle(Popover),
     ChooseStyle(MapStyle),
@@ -100,6 +105,8 @@ pub struct App {
     pub directions: Option<Directions>,
     /// Areas downloaded for use without a network.
     pub offline: Offline,
+    /// Set while the position of the computer is shown.
+    pub location: Option<Location>,
     /// Where map tiles come from, shared with downloads of areas.
     pub map_source: Arc<Source>,
     pub viewport: Viewport,
@@ -208,6 +215,7 @@ impl App {
             library: Shelves::new(library),
             directions: None,
             offline: Offline::new(areas),
+            location: None,
             map_source,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),
@@ -277,6 +285,8 @@ impl App {
                 self.system_is_dark = mode == theme::Mode::Dark;
                 self.apply_style();
             }
+            Message::Locate => self.locate(),
+            Message::LocationTick => self.located(),
             Message::ZoomIn => self.zoom(1.0),
             Message::ZoomOut => self.zoom(-1.0),
             Message::FaceNorth => self.motion.turn_to(0.0),
@@ -526,6 +536,9 @@ impl App {
         }
         if self.is_offline() {
             active.push(time::every(Duration::from_secs(2)).map(|_| Message::Retry));
+        }
+        if self.is_locating() {
+            active.push(time::every(Duration::from_secs(1)).map(|_| Message::LocationTick));
         }
         Subscription::batch(active)
     }
