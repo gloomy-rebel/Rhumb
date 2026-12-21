@@ -1,0 +1,4 @@
+[env]
+# On 64-bit Windows the TLS library would need the NASM assembler. It ships ready-made
+# objects instead, so a C compiler is all that Windows builds need.
+AWS_LC_SYS_PREBUILT_NASM = "1"
