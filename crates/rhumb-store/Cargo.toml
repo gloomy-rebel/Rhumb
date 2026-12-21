@@ -12,11 +12,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+geojson.workspace = true
+gpx.workspace = true
+rhumb-geo.workspace = true
 rhumb-services.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
-rhumb-geo.workspace = true
 tempfile.workspace = true

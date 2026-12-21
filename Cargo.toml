@@ -25,7 +25,9 @@ cosmic-text = "0.15"
 directories = "6.0"
 etagere = "0.3"
 flate2 = "1.1"
+geojson = "1.0"
 glam = "0.34"
+gpx = "0.10"
 iced = { version = "0.14", features = ["advanced", "image-without-codecs", "svg", "tokio", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jiff = { version = "1.1", features = ["serde"] }
@@ -35,6 +37,7 @@ open = "5.4"
 opening-hours = { version = "2.1", features = ["auto-country", "auto-timezone"] }
 proptest = "1.12"
 reqwest = "0.13"
+rfd = "0.18"
 resvg = { version = "0.51", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -47,6 +50,7 @@ toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
+uuid = { version = "1.29", features = ["v4"] }
 # Must stay on the version iced uses.
 wgpu = "27"
 wiremock = "0.6"
