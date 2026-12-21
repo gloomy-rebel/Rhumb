@@ -4166,6 +4166,7 @@ name = "rhumb-tiles"
 version = "0.7.0"
 dependencies = [
  "flate2",
+ "futures",
  "reqwest",
  "rhumb-geo",
  "rusqlite",

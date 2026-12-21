@@ -47,7 +47,9 @@ async fn main() -> Result<()> {
     let source = Source::new(config, Some(cache))?;
     let runtime = tokio::runtime::Handle::current();
     let (loader, mut finished) =
-        TileLoader::new(runtime, source, |id, tile| TileData::new(id.z, tile, "en"));
+        TileLoader::new(runtime, std::sync::Arc::new(source), |id, tile| {
+            TileData::new(id.z, tile, "en")
+        });
     let mut map = Map::new(theme);
     let started = Instant::now();
     loop {

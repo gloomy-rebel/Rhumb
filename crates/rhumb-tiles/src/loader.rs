@@ -26,7 +26,7 @@ pub struct TileLoader<T> {
 }
 
 struct Shared<T> {
-    source: Source,
+    source: Arc<Source>,
     prepare: Box<Prepare<T>>,
     slots: Semaphore,
     state: Mutex<State>,
@@ -49,7 +49,7 @@ impl<T: Send + 'static> TileLoader<T> {
     /// Creates a loader of vector tiles and the channel on which finished tiles arrive.
     pub fn new(
         runtime: Handle,
-        source: Source,
+        source: Arc<Source>,
         prepare: impl Fn(TileId, &VectorTile) -> T + Send + Sync + 'static,
     ) -> (Self, mpsc::UnboundedReceiver<Loaded<T>>) {
         Self::raw(runtime, source, move |id, data| {
@@ -60,7 +60,7 @@ impl<T: Send + 'static> TileLoader<T> {
     /// Creates a loader of tiles of any kind, such as images, that `prepare` reads.
     pub fn raw(
         runtime: Handle,
-        source: Source,
+        source: Arc<Source>,
         prepare: impl Fn(TileId, &[u8]) -> Result<T, Error> + Send + Sync + 'static,
     ) -> (Self, mpsc::UnboundedReceiver<Loaded<T>>) {
         let (finished, receiver) = mpsc::unbounded_channel();
@@ -179,8 +179,9 @@ mod tests {
             user_agent: "test".into(),
         };
         let source = Source::new(config, None).unwrap();
-        let (loader, receiver) =
-            TileLoader::new(Handle::current(), source, |_, tile| tile.layers.len());
+        let (loader, receiver) = TileLoader::new(Handle::current(), Arc::new(source), |_, tile| {
+            tile.layers.len()
+        });
         (loader, receiver, server)
     }
 

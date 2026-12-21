@@ -3,12 +3,15 @@
 mod cache;
 mod decode;
 mod loader;
+mod offline;
 mod source;
 mod wire;
 
 pub use cache::{Cache, Cached};
 pub use decode::{Feature, Geometry, Layer, Point, VectorTile};
 pub use loader::{Loaded, TileLoader};
+pub use offline::{Area, AreaState, Areas, Name, NameSet, names_in};
+pub use source::{Download, Kept, Outcome};
 pub use source::{Source, SourceConfig};
 
 /// Why a tile could not be provided.
@@ -24,6 +27,8 @@ pub enum Error {
     Cache(#[from] rusqlite::Error),
     #[error("unreadable tile: {0}")]
     Decode(String),
+    #[error("there is nowhere to keep downloaded areas")]
+    NoAreas,
     #[error("file access failed: {0}")]
     Io(#[from] std::io::Error),
 }

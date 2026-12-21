@@ -155,7 +155,7 @@ impl App {
         let finder = Finder::new(&settings, &user_agent(), &language)?;
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
-            Source::new(config, cache)?,
+            Arc::new(Source::new(config, cache)?),
             move |id, tile| TileData::new(id.z, tile, &language),
         );
         let tiles = Task::stream(stream::unfold(finished, |mut finished| async {
@@ -553,7 +553,8 @@ where
                 return (None, Task::none());
             }
         };
-        let (loader, finished) = TileLoader::raw(runtime.handle().clone(), source, self.decode);
+        let (loader, finished) =
+            TileLoader::raw(runtime.handle().clone(), Arc::new(source), self.decode);
         let pictures = Task::stream(stream::unfold(finished, move |mut finished| async move {
             let loaded = finished.recv().await?;
             Some((message(loaded.id, Arc::new(loaded.value)), finished))
