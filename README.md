@@ -102,19 +102,54 @@ The [project plan](PLAN.md) has the details.
 ## Getting started
 
 There are no installers yet, so build Rhumb from source. You need
-[Rust](https://rustup.rs) and a C compiler.
+[Rust](https://rustup.rs) and a C compiler. The project folder names the Rust version to
+use, and `rustup` installs it on the first build. Rhumb draws with DirectX 12 or Vulkan on
+Windows, Vulkan on Linux and Metal on macOS.
 
-On Debian or Ubuntu, install these libraries first:
+### Windows
+
+1. Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+   with the *Desktop development with C++* workload. The Rust installer offers to do this
+   for you.
+2. Install Rust with [`rustup-init.exe`](https://rustup.rs).
+
+### macOS
+
+Install the Command Line Tools, then Rust:
+
+```bash
+xcode-select --install
+```
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+### Linux
+
+On Debian or Ubuntu, install a C compiler and these libraries, then Rust:
 
 ```bash
 sudo apt-get install build-essential libxkbcommon-dev libwayland-dev
 ```
 
-Then, in the project folder:
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+On Fedora, the packages are `gcc`, `libxkbcommon-devel` and `wayland-devel`. File dialogs
+for importing and exporting places use the desktop's portal, so `xdg-desktop-portal` must
+be running, as it is on most desktops.
+
+### Build and run
+
+In the project folder, on any system:
 
 ```bash
 cargo run --release
 ```
+
+The first build takes a few minutes. The app ends up in `target/release`.
 
 ## Controls
 
