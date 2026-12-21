@@ -16,5 +16,5 @@ mod theme;
 
 pub use gpu::{Area, GlassPanel, Renderer};
 pub use map::{Frame, Hit, Map, MapPlace, Pin, TileData};
-pub use route::RouteLine;
+pub use route::{Look, RouteLine};
 pub use theme::{Color, Colors, Theme};

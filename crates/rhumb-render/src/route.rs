@@ -17,13 +17,25 @@ const REACH: f32 = 9.0;
 const WIDTH: f32 = 5.5;
 const CASING: f32 = 1.5;
 
-/// A way to get somewhere.
+/// A way to get somewhere, or a part of it.
 #[derive(Debug, Clone)]
 pub struct RouteLine {
     /// May leave the unit square where the route crosses the edge of the map.
     pub path: Arc<[World]>,
-    /// The chosen route is drawn above the others and stands out.
-    pub chosen: bool,
+    pub look: Look,
+}
+
+/// How a route is drawn. Later kinds are drawn above earlier ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Look {
+    /// A route that was not chosen.
+    Other,
+    /// A part on foot, drawn as dots.
+    Walk,
+    /// The chosen route, which stands out.
+    Chosen,
+    /// A ride on a line of this colour, with rings where it is boarded and left.
+    Ride([u8; 3]),
 }
 
 #[repr(C)]
@@ -51,7 +63,7 @@ impl RoutePainter {
         theme: &Theme,
     ) -> Vec<RouteVertex> {
         let mut order: Vec<_> = routes.iter().enumerate().collect();
-        order.sort_by_key(|(_, route)| route.chosen);
+        order.sort_by_key(|(_, route)| route.look);
         self.visible = order
             .iter()
             .map(|(index, route)| (*index, pieces(&route.path, camera, viewport)))
@@ -61,16 +73,34 @@ impl RoutePainter {
         let width = WIDTH * (camera.zoom as f32 / 12.0).clamp(0.65, 1.25);
         let c = &theme.colors;
         let mut out = Vec::new();
+        let bytes =
+            |color: crate::theme::Color| color.with_alpha(1.0).map(|v| (v * 255.0).round() as u8);
         for ((_, route), (_, pieces)) in order.iter().zip(&self.visible) {
-            let (fill, casing) = if route.chosen {
-                (c.route, c.route_casing)
-            } else {
-                (c.other_route, c.other_route_casing)
+            let (fill, casing) = match route.look {
+                Look::Other => (bytes(c.other_route), bytes(c.other_route_casing)),
+                Look::Chosen | Look::Walk => (bytes(c.route), bytes(c.route_casing)),
+                Look::Ride([r, g, b]) => ([r, g, b, 255], darker([r, g, b])),
             };
+            if route.look == Look::Walk {
+                for piece in pieces {
+                    dots(&mut out, piece, width * 0.42, CASING, fill, casing);
+                }
+                continue;
+            }
             for (color, width) in [(casing, width + 2.0 * CASING), (fill, width)] {
-                let color = color.with_alpha(1.0).map(|v| (v * 255.0).round() as u8);
                 for piece in pieces {
                     stroke(&mut out, piece, width / 2.0, color);
+                }
+            }
+            if let Look::Ride(_) = route.look {
+                let ends = [route.path.first(), route.path.last()];
+                for end in ends.into_iter().flatten() {
+                    let at = screen_point(*end, &route.path, camera, viewport);
+                    let mut push = |points: [Vec2; 3]| push_triangle(&mut out, points, casing);
+                    circle(&mut push, at, width * 0.95 + CASING);
+                    let mut push =
+                        |points: [Vec2; 3]| push_triangle(&mut out, points, bytes(c.halo));
+                    circle(&mut push, at, width * 0.55);
                 }
             }
         }
@@ -154,6 +184,62 @@ fn pieces(path: &[World], camera: &Camera, viewport: Viewport) -> Pieces {
     out
 }
 
+/// A colour for the edge of a line of `color`.
+fn darker([r, g, b]: [u8; 3]) -> [u8; 4] {
+    let shade = |v: u8| (f32::from(v) * 0.62).round() as u8;
+    [shade(r), shade(g), shade(b), 255]
+}
+
+fn push_triangle(out: &mut Vec<RouteVertex>, points: [Vec2; 3], color: [u8; 4]) {
+    out.extend(points.map(|at| RouteVertex {
+        at: at.into(),
+        color,
+    }));
+}
+
+/// Where a point of `path` is on the screen, using the same copy of the world as its pieces.
+fn screen_point(point: World, path: &[World], camera: &Camera, viewport: Viewport) -> Vec2 {
+    let (left, right) = path.iter().fold((point.x, point.x), |(low, high), world| {
+        (low.min(world.x), high.max(world.x))
+    });
+    let turns = (camera.centre.x - (left + right) / 2.0).round();
+    let world = World::new(point.x + turns, point.y);
+    camera.world_to_screen(world, viewport).as_vec2()
+}
+
+/// Gaps between dots, in radii.
+const DOT_SPACING: f32 = 3.2;
+
+/// Adds evenly spaced dots along a line.
+fn dots(
+    out: &mut Vec<RouteVertex>,
+    line: &[Vec2],
+    radius: f32,
+    edge: f32,
+    fill: [u8; 4],
+    casing: [u8; 4],
+) {
+    let spacing = radius * DOT_SPACING;
+    let mut centres = Vec::new();
+    // Distance until the next dot.
+    let mut next = 0.0;
+    for pair in line.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let length = from.distance(to);
+        while next <= length {
+            centres.push(from.lerp(to, next / length.max(f32::EPSILON)));
+            next += spacing;
+        }
+        next -= length;
+    }
+    for (color, radius) in [(casing, radius + edge), (fill, radius)] {
+        let mut push = |points: [Vec2; 3]| push_triangle(out, points, color);
+        for at in &centres {
+            circle(&mut push, *at, radius);
+        }
+    }
+}
+
 /// Adds a line with round corners and ends.
 fn stroke(out: &mut Vec<RouteVertex>, line: &[Vec2], radius: f32, color: [u8; 4]) {
     let mut push = |points: [Vec2; 3]| {
@@ -205,8 +291,26 @@ mod tests {
         let points: Vec<_> = points.iter().map(|(x, y)| LonLat::new(*x, *y)).collect();
         RouteLine {
             path: project_path(&points).into(),
-            chosen,
+            look: if chosen { Look::Chosen } else { Look::Other },
         }
+    }
+
+    #[test]
+    fn walks_are_dotted_evenly() {
+        let mut out = Vec::new();
+        let line = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 21.0)];
+        dots(&mut out, &line, 1.0, 0.5, [0; 4], [0; 4]);
+        // Every 3.2 pixels along 31 pixels: 10 dots, each drawn twice as 14 triangles.
+        assert_eq!(out.len(), 10 * 2 * 14 * 3);
+    }
+
+    #[test]
+    fn rides_are_drawn_above_walks_and_other_routes() {
+        let mut looks = [Look::Ride([1, 2, 3]), Look::Other, Look::Chosen, Look::Walk];
+        looks.sort();
+        assert_eq!(looks[0], Look::Other);
+        assert_eq!(looks[1], Look::Walk);
+        assert!(matches!(looks[3], Look::Ride(_)));
     }
 
     #[test]
