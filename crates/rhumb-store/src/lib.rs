@@ -5,7 +5,7 @@ mod files;
 pub use files::{Format, Imported, Way, export, export_way, import};
 
 use rhumb_services::Place;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -162,30 +162,34 @@ impl Library {
         Self::new(Connection::open_in_memory()?)
     }
 
-    fn new(connection: Connection) -> Result<Self, Error> {
+    fn new(mut connection: Connection) -> Result<Self, Error> {
         connection.busy_timeout(Duration::from_secs(2))?;
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > VERSION {
-            return Err(Error::TooNew);
+        let version = |connection: &Connection| {
+            connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        };
+        match version(&connection)? {
+            VERSION => return Ok(Self { connection }),
+            newer if newer > VERSION => return Err(Error::TooNew),
+            _ => {}
         }
+        // All steps happen together or not at all, and only in one copy of Rhumb at a time.
+        let upgrade = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = version(&upgrade)?;
         if version < 1 {
-            connection.execute_batch(
-                "BEGIN;
-                 CREATE TABLE recent (
+            upgrade.execute_batch(
+                "CREATE TABLE recent (
                      id INTEGER PRIMARY KEY AUTOINCREMENT,
                      key TEXT NOT NULL UNIQUE,
                      place TEXT NOT NULL
                  );
-                 PRAGMA user_version = 1;
-                 COMMIT;",
+                 PRAGMA user_version = 1;",
             )?;
         }
         if version < 2 {
             // `favourite` counts up, so that favourites keep the order they were added in.
-            connection.execute_batch(
-                "BEGIN;
-                 CREATE TABLE saved (
+            upgrade.execute_batch(
+                "CREATE TABLE saved (
                      id TEXT PRIMARY KEY,
                      key TEXT NOT NULL UNIQUE,
                      place TEXT NOT NULL,
@@ -203,10 +207,10 @@ impl Library {
                      PRIMARY KEY (collection, saved)
                  );
                  CREATE INDEX member_saved ON member (saved);
-                 PRAGMA user_version = 2;
-                 COMMIT;",
+                 PRAGMA user_version = 2;",
             )?;
         }
+        upgrade.commit()?;
         Ok(Self { connection })
     }
 
@@ -562,6 +566,30 @@ mod tests {
         }
         assert_eq!(names(&library).len(), 60);
         assert_eq!(names(&library)[0], "69");
+    }
+
+    #[test]
+    fn damaged_libraries_are_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("library.sqlite3");
+        let damaged = b"this is not a library, but it may still be worth something";
+        std::fs::write(&path, damaged).unwrap();
+        assert!(Library::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn upgrades_that_fail_change_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("library.sqlite3");
+        // The second step of the upgrade trips over this table.
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE member (a)").unwrap();
+        assert!(Library::open(&path).is_err());
+        let tables: i64 = connection
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 1);
     }
 
     #[test]
