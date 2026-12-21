@@ -12,7 +12,7 @@ use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
 use iced::{Size, Subscription, Task, event, theme, time, window};
 use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
-use rhumb_render::{Frame, ImageTile, Map, TileData};
+use rhumb_render::{Frame, ImageTile, Map, TileData, shade_terrarium};
 use rhumb_store::Library;
 use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
 use rhumb_ui::{GlassLayer, Tokens};
@@ -23,6 +23,11 @@ use tokio::runtime::Runtime;
 const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
 /// Imagery has a cache of its own, so that it cannot push out the map.
 const IMAGERY_CACHE_BYTES: i64 = 512 * 1024 * 1024;
+const TERRAIN_CACHE_BYTES: i64 = 256 * 1024 * 1024;
+/// How far a drag with the other button turns and tilts the map, in radians per pixel.
+const SWIVEL_SPEED: f64 = 0.008;
+/// The tilt of the 3D button.
+const TILT_3D: f64 = std::f64::consts::FRAC_PI_4;
 /// How long a new view has to wait before it is written to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// How Rhumb introduces itself to the services it uses.
@@ -37,6 +42,9 @@ pub enum Message {
     Map(Input),
     TileReady(TileId, Arc<TileData>),
     ImageReady(TileId, Arc<ImageTile>),
+    ShadeReady(TileId, Arc<ImageTile>),
+    /// Tilts the map, or looks straight down again.
+    Toggle3d,
     /// The screen is ready for another picture.
     Tick,
     Retry,
@@ -96,6 +104,8 @@ pub struct App {
     loader: TileLoader<TileData>,
     /// Missing when imagery is turned off.
     imagery: Option<TileLoader<ImageTile>>,
+    /// Missing when hill shading is turned off.
+    terrain: Option<TileLoader<ImageTile>>,
     settings_file: SettingsFile,
     /// Keeps downloads running for as long as the app does.
     _runtime: Runtime,
@@ -146,7 +156,7 @@ impl App {
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
             Source::new(config, cache)?,
-            move |_, tile| TileData::new(tile, &language),
+            move |id, tile| TileData::new(id.z, tile, &language),
         );
         let tiles = Task::stream(stream::unfold(finished, |mut finished| async {
             let loaded = finished.recv().await?;
@@ -155,17 +165,20 @@ impl App {
                 finished,
             ))
         }));
-        let (imagery, images) = match imagery_loader(&runtime, &folders, &settings) {
-            Some((loader, finished)) => {
-                let images = Task::stream(stream::unfold(finished, |mut finished| async {
-                    let loaded = finished.recv().await?;
-                    let image = Message::ImageReady(loaded.id, Arc::new(loaded.value));
-                    Some((image, finished))
-                }));
-                (Some(loader), images)
-            }
-            None => (None, Task::none()),
+        let imagery = ImageService {
+            name: "imagery",
+            url: &settings.imagery_service,
+            cache_bytes: IMAGERY_CACHE_BYTES,
+            decode: |_: TileId, data: &[u8]| decode_image(data),
         };
+        let (imagery, images) = imagery.start(&runtime, &folders, Message::ImageReady);
+        let terrain = ImageService {
+            name: "terrain",
+            url: &settings.terrain_service,
+            cache_bytes: TERRAIN_CACHE_BYTES,
+            decode: decode_terrain,
+        };
+        let (terrain, shades) = terrain.start(&runtime, &folders, Message::ShadeReady);
 
         let now = Instant::now();
         let app = Self {
@@ -186,6 +199,7 @@ impl App {
             system_is_dark: false,
             loader,
             imagery,
+            terrain,
             settings,
             settings_file,
             _runtime: runtime,
@@ -193,7 +207,7 @@ impl App {
         let mut app = app;
         app.apply_style();
         let theme = iced::system::theme().map(Message::SystemTheme);
-        Ok((app, Task::batch([tiles, images, theme])))
+        Ok((app, Task::batch([tiles, images, shades, theme])))
     }
 
     pub fn tokens(&self) -> Tokens {
@@ -212,6 +226,11 @@ impl App {
         self.imagery.is_some()
     }
 
+    /// Whether hills are shaded on the map that is shown.
+    pub fn shades_hills(&self) -> bool {
+        self.terrain.is_some() && !self.map.ground().has_imagery()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let mut task = Task::none();
         match message {
@@ -221,6 +240,15 @@ impl App {
             Message::Shelve(message) => task = self.shelve(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::ImageReady(id, image) => self.map.insert_image(id, image),
+            Message::ShadeReady(id, shade) => self.map.insert_shade(id, shade),
+            Message::Toggle3d => {
+                let tilt = if self.motion.target_pitch(&self.camera) > 0.01 {
+                    0.0
+                } else {
+                    TILT_3D
+                };
+                self.motion.tilt_to(tilt);
+            }
             Message::Tick | Message::Retry => {}
             Message::Save => {
                 self.save();
@@ -279,17 +307,20 @@ impl App {
                 self.popover = None;
             }
             Input::Dragged(delta) => {
-                self.camera.pan((delta.x.into(), delta.y.into()).into());
+                let delta = (delta.x.into(), delta.y.into()).into();
+                self.camera.pan(delta, self.viewport);
                 self.camera.constrain(self.viewport);
             }
             Input::Thrown(velocity) => {
                 self.motion
                     .throw((velocity.x.into(), velocity.y.into()).into());
             }
-            Input::Turned(angle) => {
-                let bearing = self.camera.bearing - f64::from(angle);
+            Input::Swivelled(delta) => {
+                self.motion.stop();
+                let bearing = self.camera.bearing - f64::from(delta.x) * SWIVEL_SPEED;
                 self.camera
                     .rotate_around(bearing, self.viewport.centre(), self.viewport);
+                self.camera.pitch -= f64::from(delta.y) * SWIVEL_SPEED;
                 self.camera.constrain(self.viewport);
             }
             Input::Zoomed(levels, anchor) => {
@@ -303,7 +334,11 @@ impl App {
     /// The position at a point on the screen.
     pub fn position_at(&self, x: f32, y: f32) -> LonLat {
         let at = (x.into(), y.into()).into();
-        let world = self.camera.screen_to_world(at, self.viewport);
+        // Above the horizon, the nearest place below it.
+        let world = self
+            .camera
+            .screen_to_world(at, self.viewport)
+            .unwrap_or(self.camera.centre);
         World::new(world.x.rem_euclid(1.0), world.y).to_lon_lat()
     }
 
@@ -356,13 +391,22 @@ impl App {
             // A throw of this speed glides for about a fifth of a screen.
             let speed = 5.0 * self.viewport.width.min(self.viewport.height) / 5.0;
             if self.motion.reduced {
-                self.camera.pan((x * speed / 5.0, y * speed / 5.0).into());
+                self.camera
+                    .pan((x * speed / 5.0, y * speed / 5.0).into(), self.viewport);
                 self.camera.constrain(self.viewport);
             } else {
                 self.motion.throw((x * speed, y * speed).into());
             }
         };
         match key.as_ref() {
+            Key::Named(key::Named::ArrowUp) if modifiers.shift() => {
+                let pitch = self.motion.target_pitch(&self.camera);
+                self.motion.tilt_to(pitch + turn);
+            }
+            Key::Named(key::Named::ArrowDown) if modifiers.shift() => {
+                let pitch = self.motion.target_pitch(&self.camera);
+                self.motion.tilt_to(pitch - turn);
+            }
             Key::Named(key::Named::ArrowLeft) if modifiers.shift() => {
                 self.motion.turn_to(self.camera.bearing - turn);
             }
@@ -393,6 +437,7 @@ impl App {
         }
         self.map.set_theme(style.theme(self.system_is_dark));
         self.map.set_ground(style.ground());
+        self.map.set_hill_shading(self.terrain.is_some());
     }
 
     /// Moves the camera and prepares the next picture.
@@ -415,6 +460,9 @@ impl App {
             .want(&self.map.missing_tiles(&self.camera, self.viewport));
         if let Some(imagery) = &self.imagery {
             imagery.want(&self.map.missing_images(&self.camera, self.viewport));
+        }
+        if let Some(terrain) = &self.terrain {
+            terrain.want(&self.map.missing_shades(&self.camera, self.viewport));
         }
         let label_time = if self.motion.reduced {
             f32::INFINITY
@@ -462,42 +510,71 @@ impl App {
     }
 }
 
-type ImageLoader = (
-    TileLoader<ImageTile>,
-    tokio::sync::mpsc::UnboundedReceiver<rhumb_tiles::Loaded<ImageTile>>,
-);
-
-/// Loads imagery for the satellite styles, unless it is turned off.
-fn imagery_loader(
-    runtime: &Runtime,
-    folders: &ProjectDirs,
-    settings: &Settings,
-) -> Option<ImageLoader> {
-    let url = settings.imagery_service.trim();
-    if url.is_empty() {
-        return None;
-    }
-    let cache = Cache::open(
-        &folders.cache_dir().join("imagery.sqlite3"),
-        IMAGERY_CACHE_BYTES,
-    )
-    .inspect_err(|error| tracing::warn!(%error, "imagery will not be kept on disk"))
-    .ok();
-    let config = SourceConfig {
-        url: url.to_owned(),
-        user_agent: user_agent(),
-    };
-    let source = Source::new(config, cache)
-        .inspect_err(|error| tracing::error!(%error, "imagery is turned off"))
-        .ok()?;
-    Some(TileLoader::raw(
-        runtime.handle().clone(),
-        source,
-        |_, data| decode_image(data),
-    ))
+/// A service of pictures over the map, such as imagery or hill shading.
+struct ImageService<'a, F> {
+    /// Names the cache and messages about the service.
+    name: &'static str,
+    url: &'a str,
+    cache_bytes: i64,
+    decode: F,
 }
 
-/// Reads a JPEG or PNG tile. The service sends nothing for places it has no imagery of.
+impl<F> ImageService<'_, F>
+where
+    F: Fn(TileId, &[u8]) -> Result<ImageTile, rhumb_tiles::Error> + Send + Sync + 'static,
+{
+    /// Starts loading pictures, unless the service is turned off. Loaded pictures arrive as
+    /// messages.
+    fn start(
+        self,
+        runtime: &Runtime,
+        folders: &ProjectDirs,
+        message: fn(TileId, Arc<ImageTile>) -> Message,
+    ) -> (Option<TileLoader<ImageTile>>, Task<Message>) {
+        let name = self.name;
+        let url = self.url.trim();
+        if url.is_empty() {
+            return (None, Task::none());
+        }
+        let cache = Cache::open(
+            &folders.cache_dir().join(format!("{name}.sqlite3")),
+            self.cache_bytes,
+        )
+        .inspect_err(|error| tracing::warn!(%error, "{name} will not be kept on disk"))
+        .ok();
+        let config = SourceConfig {
+            url: url.to_owned(),
+            user_agent: user_agent(),
+        };
+        let source = match Source::new(config, cache) {
+            Ok(source) => source,
+            Err(error) => {
+                tracing::error!(%error, "{name} is turned off");
+                return (None, Task::none());
+            }
+        };
+        let (loader, finished) = TileLoader::raw(runtime.handle().clone(), source, self.decode);
+        let pictures = Task::stream(stream::unfold(finished, move |mut finished| async move {
+            let loaded = finished.recv().await?;
+            Some((message(loaded.id, Arc::new(loaded.value)), finished))
+        }));
+        (Some(loader), pictures)
+    }
+}
+
+/// Reads a tile of elevations and shades its hills.
+fn decode_terrain(id: TileId, data: &[u8]) -> Result<ImageTile, rhumb_tiles::Error> {
+    if data.is_empty() {
+        return Ok(ImageTile::empty());
+    }
+    let heights = image::load_from_memory(data)
+        .map_err(|error| rhumb_tiles::Error::Decode(error.to_string()))?
+        .to_rgba8();
+    let (width, height) = heights.dimensions();
+    Ok(shade_terrarium(id, width, height, heights.as_raw()))
+}
+
+/// Reads a JPEG, PNG or WebP tile. The service sends nothing for places it has no imagery of.
 fn decode_image(data: &[u8]) -> Result<ImageTile, rhumb_tiles::Error> {
     if data.is_empty() {
         return Ok(ImageTile::empty());

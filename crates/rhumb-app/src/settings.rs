@@ -1,7 +1,7 @@
 //! Choices that are remembered between launches.
 
 use anyhow::{Context, Result};
-use rhumb_geo::{Camera, LonLat};
+use rhumb_geo::{Camera, LonLat, MAX_PITCH};
 use rhumb_render::{Ground, Theme};
 use rhumb_services::{Avoid, Travel};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ const TRANSIT_SERVICE: &str = "https://api.transitous.org";
 /// and the 2017 layer has no imagery in many places.
 const IMAGERY_SERVICE: &str =
     "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg";
+const TERRAIN_SERVICE: &str = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
 const WIKIPEDIA: &str = "https://{language}.wikipedia.org";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +29,9 @@ pub struct Settings {
     /// Address of image tiles with `{z}`, `{x}` and `{y}`, for the satellite styles. Like the
     /// services below, it is turned off when empty.
     pub imagery_service: String,
+    /// Address of elevation tiles in the Terrarium encoding, with `{z}`, `{x}` and `{y}`,
+    /// for shading hills.
+    pub terrain_service: String,
     /// Address of a Photon server.
     pub search_service: String,
     /// Address of an Overpass server, for opening hours and websites.
@@ -65,6 +69,8 @@ pub struct View {
     pub zoom: f64,
     /// Degrees clockwise from north.
     pub bearing: f64,
+    /// Degrees away from looking straight down.
+    pub tilt: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -128,6 +134,7 @@ impl Default for Settings {
             style: MapStyle::default(),
             map_service: MAP_SERVICE.to_owned(),
             imagery_service: IMAGERY_SERVICE.to_owned(),
+            terrain_service: TERRAIN_SERVICE.to_owned(),
             search_service: SEARCH_SERVICE.to_owned(),
             details_service: DETAILS_SERVICE.to_owned(),
             route_service: ROUTE_SERVICE.to_owned(),
@@ -149,6 +156,7 @@ impl Default for View {
             latitude: 34.0,
             zoom: 2.2,
             bearing: 0.0,
+            tilt: 0.0,
         }
     }
 }
@@ -163,6 +171,7 @@ impl View {
         );
         Camera {
             bearing: or(self.bearing, 0.0).to_radians(),
+            pitch: or(self.tilt, 0.0).to_radians().clamp(0.0, MAX_PITCH),
             ..Camera::new(centre, or(self.zoom, default.zoom))
         }
     }
@@ -176,6 +185,7 @@ impl From<&Camera> for View {
             latitude: centre.lat,
             zoom: camera.zoom,
             bearing: camera.bearing.to_degrees(),
+            tilt: camera.pitch.to_degrees(),
         }
     }
 }
@@ -266,8 +276,10 @@ mod tests {
     fn views_survive_odd_numbers() {
         let view = View {
             zoom: f64::NAN,
+            tilt: 400.0,
             ..View::default()
         };
         assert_eq!(view.camera().zoom, View::default().zoom);
+        assert_eq!(view.camera().pitch, MAX_PITCH);
     }
 }

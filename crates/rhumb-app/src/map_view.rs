@@ -23,8 +23,8 @@ pub enum Input {
     Dragged(Vector),
     /// Let go while moving, in pixels per second.
     Thrown(Vector),
-    /// Turned by an angle in radians.
-    Turned(f32),
+    /// Dragged with the other button: across turns the map, up and down tilts it.
+    Swivelled(Vector),
     Clicked(Point),
     /// Clicked with the other button.
     PinDropped(Point),
@@ -159,8 +159,7 @@ impl MapView {
                 drag.moved = true;
                 let delta = position - drag.last;
                 let input = if drag.turning {
-                    let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-                    Input::Turned(angle_between(centre, drag.last, position))
+                    Input::Swivelled(delta)
                 } else {
                     Input::Dragged(delta)
                 };
@@ -202,13 +201,6 @@ impl MapView {
     }
 }
 
-/// How far the map turns when the pointer moves around its centre.
-fn angle_between(centre: Point, from: Point, to: Point) -> f32 {
-    use std::f32::consts::{PI, TAU};
-    let angle = |point: Point| (point.y - centre.y).atan2(point.x - centre.x);
-    (angle(to) - angle(from) + PI).rem_euclid(TAU) - PI
-}
-
 /// One drawing of the map.
 #[derive(Debug)]
 pub struct MapPrimitive {
@@ -226,11 +218,11 @@ pub struct MapPipeline {
 impl shader::Pipeline for MapPipeline {
     fn new(
         device: &iced::wgpu::Device,
-        _queue: &iced::wgpu::Queue,
+        queue: &iced::wgpu::Queue,
         format: iced::wgpu::TextureFormat,
     ) -> Self {
         Self {
-            renderer: Renderer::new(device, format),
+            renderer: Renderer::new(device, queue, format),
             position: (0.0, 0.0),
         }
     }
@@ -296,16 +288,6 @@ impl shader::Primitive for MapPrimitive {
 mod tests {
     use super::*;
 
-    #[test]
-    fn turning_follows_the_pointer() {
-        let centre = Point::new(100.0, 100.0);
-        let quarter = angle_between(centre, Point::new(200.0, 100.0), Point::new(100.0, 200.0));
-        assert!((quarter - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-        // Crossing the left side must not cause a full turn.
-        let small = angle_between(centre, Point::new(0.0, 101.0), Point::new(0.0, 99.0));
-        assert!(small.abs() < 0.1);
-    }
-
     /// Presses a button, moves the pointer and lets go. Returns the last input.
     fn press(button: mouse::Button, to: Point) -> Option<Input> {
         let view = MapView {
@@ -336,6 +318,27 @@ mod tests {
         assert!(matches!(press(Right, near), Some(Input::PinDropped(_))));
         assert!(matches!(press(Left, far), Some(Input::Thrown(_))));
         assert!(matches!(press(Right, far), Some(Input::Thrown(_))));
+    }
+
+    #[test]
+    fn dragging_with_the_other_button_turns_and_tilts() {
+        let view = MapView {
+            frame: None,
+            glass: GlassLayer::default(),
+        };
+        let mut state = State::default();
+        let bounds = Rectangle::with_size(Size::new(400.0, 300.0));
+        let (from, to) = (Point::new(100.0, 100.0), Point::new(150.0, 80.0));
+        let mut send = |event, at| {
+            let cursor = mouse::Cursor::Available(at);
+            view.pointer(&mut state, &event, bounds, cursor)
+                .and_then(|action| action.into_inner().0)
+        };
+        send(mouse::Event::ButtonPressed(mouse::Button::Right), from);
+        let moved = send(mouse::Event::CursorMoved { position: to }, to);
+        assert!(
+            matches!(moved, Some(Input::Swivelled(delta)) if delta == Vector::new(50.0, -20.0))
+        );
     }
 
     #[test]

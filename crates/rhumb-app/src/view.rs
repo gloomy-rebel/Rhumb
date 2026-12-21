@@ -53,7 +53,11 @@ impl App {
 
     fn bottom_left(&self) -> Element<'_, Message> {
         let tokens = self.tokens();
-        let scale = scale_bar(self.camera.metres_per_pixel(), 110.0, self.units);
+        let scale = scale_bar(
+            self.camera.metres_per_pixel(self.viewport),
+            110.0,
+            self.units,
+        );
         let bar = container(Space::new().height(3).width(scale.width as f32)).style(move |_| {
             container::Style::default()
                 .background(tokens.text)
@@ -90,6 +94,25 @@ impl App {
                 ..button::Style::default()
             })
             .on_press(Message::FaceNorth);
+        let flat = self.motion.target_pitch(&self.camera) < 0.01;
+        let label = text(if flat { "3D" } else { "2D" })
+            .size(13)
+            .font(SEMIBOLD)
+            .color(tokens.text);
+        let tilt = button(container(label).center(CONTROL))
+            .padding(0)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then_some(Background::Color(tokens.hover)),
+                border: Border::default().rounded(11),
+                ..button::Style::default()
+            })
+            .on_press(Message::Toggle3d);
+        let tilt_tip = if flat {
+            "Tilt the map"
+        } else {
+            "Look straight down"
+        };
         let zoom = column![
             tip(
                 icon_button(Icon::Plus, CONTROL, tokens, Message::ZoomIn),
@@ -105,6 +128,7 @@ impl App {
         ];
         let controls = column![
             group(tip(north, "Face north", left)),
+            group(tip(tilt, tilt_tip, left)),
             single(Icon::Layers, "Map style", Message::Toggle(Popover::Styles)),
             group(zoom.into()),
         ]
@@ -118,6 +142,8 @@ impl App {
         let attribution = text_button(
             if self.map.ground().has_imagery() {
                 "© OpenStreetMap · EOxCloudless 2016 by EOX · Copernicus Sentinel data 2016 & 2017"
+            } else if self.shades_hills() {
+                "© OpenStreetMap · OpenMapTiles · OpenFreeMap · Mapterhorn"
             } else {
                 "© OpenStreetMap · OpenMapTiles · OpenFreeMap"
             },
@@ -186,6 +212,10 @@ impl App {
                 "EOxCloudless 2016 by EOX IT Services GmbH",
                 "https://cloudless.eox.at/"
             ),
+            link(
+                "Elevation by Mapterhorn and its sources",
+                "https://mapterhorn.com/attribution"
+            ),
             link("Photon search by komoot", "https://photon.komoot.io/"),
             link("Valhalla routes by FOSSGIS", "https://www.fossgis.de/"),
             link(
@@ -198,7 +228,10 @@ impl App {
         ];
         let content = column![
             heading(concat!("Rhumb ", env!("CARGO_PKG_VERSION")), tokens),
-            container(note("Map, imagery, search, place details and type by:")).padding([0, 9]),
+            container(note(
+                "Map, imagery, elevation, search, place details and type by:"
+            ))
+            .padding([0, 9]),
             container(links).padding([0, 2]),
             container(note(
                 "Imagery contains modified Copernicus Sentinel data 2016 & 2017 (CC BY 4.0)."

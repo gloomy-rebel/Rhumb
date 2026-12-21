@@ -883,10 +883,14 @@ impl App {
         let world = position.to_world();
         let turns = (self.camera.centre.x - world.x).round();
         let world = World::new(world.x + turns, world.y);
-        let now = self.camera.world_to_screen(world, self.viewport);
+        let zoom = self.camera.zoom;
+        let Some(now) = self.camera.world_to_screen(world, self.viewport) else {
+            // It is on the far side of the globe.
+            self.motion.fly_to(&self.camera, world, zoom, self.viewport);
+            return;
+        };
         if self.viewport.width > WIDE && now.x < PANEL + 30.0 {
             let target = glam::DVec2::new(at.x.min(PANEL + 160.0), now.y);
-            let zoom = self.camera.zoom;
             let centre = self.camera.centre_for(world, zoom, target, self.viewport);
             self.motion
                 .fly_to(&self.camera, centre, zoom, self.viewport);
