@@ -48,6 +48,8 @@ pub struct Settings {
     pub keep_recent: bool,
     /// Skips animations.
     pub reduce_motion: bool,
+    /// How much larger than usual the interface is drawn, from 0.8 to 1.6.
+    pub interface_size: f32,
     pub directions: Preferences,
     pub view: View,
 }
@@ -128,6 +130,38 @@ impl MapStyle {
     }
 }
 
+/// Sizes the interface can be drawn at.
+pub const INTERFACE_SIZES: [f32; 7] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.45, 1.6];
+
+impl Settings {
+    /// The size of the interface, kept to one that works.
+    pub fn interface_size(&self) -> f32 {
+        let size = self.interface_size;
+        if size.is_finite() {
+            size.clamp(
+                INTERFACE_SIZES[0],
+                INTERFACE_SIZES[INTERFACE_SIZES.len() - 1],
+            )
+        } else {
+            1.0
+        }
+    }
+
+    /// Makes the interface a size larger, or smaller, or brings it back to normal.
+    pub fn resize_interface(&mut self, steps: i32) {
+        let now = self.interface_size();
+        self.interface_size = match steps.signum() {
+            1 => INTERFACE_SIZES.into_iter().find(|&size| size > now + 0.01),
+            -1 => INTERFACE_SIZES
+                .into_iter()
+                .rev()
+                .find(|&size| size < now - 0.01),
+            _ => Some(1.0),
+        }
+        .unwrap_or(now);
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -143,6 +177,7 @@ impl Default for Settings {
             search_while_typing: false,
             keep_recent: true,
             reduce_motion: false,
+            interface_size: 1.0,
             directions: Preferences::default(),
             view: View::default(),
         }
@@ -239,6 +274,30 @@ fn read(path: &Path) -> Result<Option<Settings>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interface_grows_and_shrinks_in_steps() {
+        let mut settings = Settings::default();
+        settings.resize_interface(1);
+        assert_eq!(settings.interface_size, 1.15);
+        for _ in 0..10 {
+            settings.resize_interface(1);
+        }
+        assert_eq!(settings.interface_size, 1.6);
+        settings.resize_interface(0);
+        assert_eq!(settings.interface_size, 1.0);
+        for _ in 0..10 {
+            settings.resize_interface(-1);
+        }
+        assert_eq!(settings.interface_size, 0.8);
+        // Sizes typed into the file are kept within reason.
+        settings.interface_size = 9.0;
+        assert_eq!(settings.interface_size(), 1.6);
+        settings.interface_size = f32::NAN;
+        assert_eq!(settings.interface_size(), 1.0);
+        settings.resize_interface(-1);
+        assert_eq!(settings.interface_size, 0.9);
+    }
 
     #[test]
     fn settings_round_trip() {

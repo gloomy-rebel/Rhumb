@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .subscription(App::subscription)
+        .scale_factor(|app: &App| app.settings.interface_size())
         .font(rhumb_ui::FONT)
         .default_font(Font::with_name(rhumb_ui::FONT_NAME))
         .window(window_settings())

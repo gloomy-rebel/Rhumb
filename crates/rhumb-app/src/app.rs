@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
+use iced::widget::operation;
 use iced::{Size, Subscription, Task, event, theme, time, window};
 use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
 use rhumb_render::{Frame, ImageTile, Map, TileData, shade_terrarium};
@@ -396,12 +397,46 @@ impl App {
             Key::Character("k") if modifiers.command() => {
                 return self.find(finder::Message::Open);
             }
+            // Larger and smaller, as in web browsers.
+            Key::Character("+" | "=") if modifiers.command() => {
+                self.settings.resize_interface(1);
+                return Task::none();
+            }
+            Key::Character("-" | "_") if modifiers.command() => {
+                self.settings.resize_interface(-1);
+                return Task::none();
+            }
+            Key::Character("0") if modifiers.command() => {
+                self.settings.resize_interface(0);
+                return Task::none();
+            }
+            // Moves between the text fields that are shown.
+            // With no panel open, the first stop is the search field.
+            Key::Named(key::Named::Tab)
+                if !used
+                    && !self.finder.is_open
+                    && self.directions.is_none()
+                    && self.library.shown.is_none() =>
+            {
+                return self.find(finder::Message::Open);
+            }
+            Key::Named(key::Named::Tab) => {
+                return if modifiers.shift() {
+                    operation::focus_previous()
+                } else {
+                    operation::focus_next()
+                };
+            }
             // Everything else belongs to the text field while it is in use.
             _ if used => return Task::none(),
             Key::Character("d") if modifiers.is_empty() => {
                 return self.direct(directions::Message::Open);
             }
             Key::Character("/") => return self.find(finder::Message::Open),
+            Key::Character("l") if modifiers.is_empty() => {
+                self.locate();
+                return Task::none();
+            }
             Key::Named(arrow @ (key::Named::ArrowDown | key::Named::ArrowUp))
                 if self.directions.as_ref().is_some_and(Directions::has_rows) =>
             {
