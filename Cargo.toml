@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 rhumb-geo = { path = "crates/rhumb-geo" }
+rhumb-location = { path = "crates/rhumb-location" }
 rhumb-tiles = { path = "crates/rhumb-tiles" }
 rhumb-render = { path = "crates/rhumb-render" }
 rhumb-services = { path = "crates/rhumb-services" }
