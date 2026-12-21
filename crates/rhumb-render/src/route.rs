@@ -6,7 +6,7 @@
 use crate::theme::Theme;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, Vec2};
-use rhumb_geo::{Camera, Viewport, World};
+use rhumb_geo::{Projection, World};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
@@ -58,19 +58,18 @@ impl RoutePainter {
     pub fn draw(
         &mut self,
         routes: &[RouteLine],
-        camera: &Camera,
-        viewport: Viewport,
+        projection: &Projection,
         theme: &Theme,
     ) -> Vec<RouteVertex> {
         let mut order: Vec<_> = routes.iter().enumerate().collect();
         order.sort_by_key(|(_, route)| route.look);
         self.visible = order
             .iter()
-            .map(|(index, route)| (*index, pieces(&route.path, camera, viewport)))
+            .map(|(index, route)| (*index, pieces(&route.path, projection)))
             .collect();
 
         // Thinner when far away, so that a route does not bury the towns along it.
-        let width = WIDTH * (camera.zoom as f32 / 12.0).clamp(0.65, 1.25);
+        let width = WIDTH * (projection.zoom as f32 / 12.0).clamp(0.65, 1.25);
         let c = &theme.colors;
         let mut out = Vec::new();
         let bytes =
@@ -95,7 +94,9 @@ impl RoutePainter {
             if let Look::Ride(_) = route.look {
                 let ends = [route.path.first(), route.path.last()];
                 for end in ends.into_iter().flatten() {
-                    let at = screen_point(*end, &route.path, camera, viewport);
+                    let Some(at) = screen_point(*end, &route.path, projection) else {
+                        continue;
+                    };
                     let mut push = |points: [Vec2; 3]| push_triangle(&mut out, points, casing);
                     circle(&mut push, at, width * 0.95 + CASING);
                     let mut push =
@@ -132,7 +133,8 @@ fn distance(at: Vec2, from: Vec2, to: Vec2) -> f32 {
 }
 
 /// Projects a path and leaves out what cannot be seen.
-fn pieces(path: &[World], camera: &Camera, viewport: Viewport) -> Pieces {
+fn pieces(path: &[World], projection: &Projection) -> Pieces {
+    let viewport = projection.viewport;
     let Some(first) = path.first() else {
         return Vec::new();
     };
@@ -140,7 +142,7 @@ fn pieces(path: &[World], camera: &Camera, viewport: Viewport) -> Pieces {
     let (left, right) = path.iter().fold((first.x, first.x), |(low, high), world| {
         (low.min(world.x), high.max(world.x))
     });
-    let turns = (camera.centre.x - (left + right) / 2.0).round();
+    let turns = (projection.centre.x - (left + right) / 2.0).round();
     let margin = 20.0;
     let hidden = |a: DVec2, b: DVec2| {
         let (low, high) = (a.min(b), a.max(b));
@@ -155,7 +157,15 @@ fn pieces(path: &[World], camera: &Camera, viewport: Viewport) -> Pieces {
     let mut before: Option<DVec2> = None;
     for (index, world) in path.iter().enumerate() {
         let world = World::new(world.x + turns, world.y);
-        let at = camera.world_to_screen(world, viewport);
+        // The far side of the globe breaks the line.
+        let Some(at) = projection.project(world) else {
+            if piece.len() > 1 {
+                out.push(std::mem::take(&mut piece));
+            }
+            piece.clear();
+            before = None;
+            continue;
+        };
         let Some(from) = before else {
             before = Some(at);
             continue;
@@ -198,13 +208,13 @@ fn push_triangle(out: &mut Vec<RouteVertex>, points: [Vec2; 3], color: [u8; 4]) 
 }
 
 /// Where a point of `path` is on the screen, using the same copy of the world as its pieces.
-fn screen_point(point: World, path: &[World], camera: &Camera, viewport: Viewport) -> Vec2 {
+fn screen_point(point: World, path: &[World], projection: &Projection) -> Option<Vec2> {
     let (left, right) = path.iter().fold((point.x, point.x), |(low, high), world| {
         (low.min(world.x), high.max(world.x))
     });
-    let turns = (camera.centre.x - (left + right) / 2.0).round();
+    let turns = (projection.centre.x - (left + right) / 2.0).round();
     let world = World::new(point.x + turns, point.y);
-    camera.world_to_screen(world, viewport).as_vec2()
+    projection.project(world).map(|at| at.as_vec2())
 }
 
 /// Gaps between dots, in radii.
@@ -280,7 +290,7 @@ fn circle(push: &mut impl FnMut([Vec2; 3]), at: Vec2, radius: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhumb_geo::{LonLat, project_path};
+    use rhumb_geo::{Camera, LonLat, Viewport, project_path};
 
     const VIEW: Viewport = Viewport {
         width: 800.0,
@@ -321,11 +331,11 @@ mod tests {
             route(&[(9.0, 50.0), (10.0, 50.3), (11.0, 50.0)], false),
         ];
         let mut painter = RoutePainter::default();
-        let drawn = painter.draw(&routes, &camera, VIEW, &Theme::daylight());
+        let drawn = painter.draw(&routes, &camera.projection(VIEW), &Theme::daylight());
         assert!(!drawn.is_empty() && drawn.len().is_multiple_of(3));
         assert_eq!(painter.hit(Vec2::new(400.0, 302.0)), Some(0));
         let detour = LonLat::new(10.0, 50.3).to_world();
-        let detour = camera.world_to_screen(detour, VIEW).as_vec2();
+        let detour = camera.world_to_screen(detour, VIEW).unwrap().as_vec2();
         assert_eq!(painter.hit(detour), Some(1));
         assert_eq!(painter.hit(Vec2::new(400.0, 500.0)), None);
     }
@@ -335,11 +345,11 @@ mod tests {
         let points: Vec<_> = (0..20_000).map(|i| (f64::from(i) * 0.001, 50.0)).collect();
         let long = route(&points, true);
         let camera = Camera::new(LonLat::new(10.0, 50.0), 14.0);
-        let pieces = pieces(&long.path, &camera, VIEW);
+        let pieces = pieces(&long.path, &camera.projection(VIEW));
         assert_eq!(pieces.len(), 1);
         assert!(pieces[0].len() < 100, "{}", pieces[0].len());
         let far = Camera::new(LonLat::new(10.0, 10.0), 14.0);
-        assert!(super::pieces(&long.path, &far, VIEW).is_empty());
+        assert!(super::pieces(&long.path, &far.projection(VIEW)).is_empty());
     }
 
     #[test]
@@ -347,7 +357,7 @@ mod tests {
         let route = route(&[(179.0, 0.0), (-179.0, 0.0)], true);
         for lon in [179.9, -179.9] {
             let camera = Camera::new(LonLat::new(lon, 0.0), 6.0);
-            assert_eq!(pieces(&route.path, &camera, VIEW).len(), 1);
+            assert_eq!(pieces(&route.path, &camera.projection(VIEW)).len(), 1);
         }
     }
 }

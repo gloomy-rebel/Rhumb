@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+/// Names are left out where the globe turns further than this from the camera.
+const MIN_FACING: f64 = 0.35;
 /// Seconds a label takes to appear or disappear.
 const FADE: f32 = 0.18;
 /// New labels laid out per frame, so that a busy view does not cause a stutter.
@@ -308,8 +310,12 @@ fn candidates<'a>(scene: &Scene<'a>) -> Vec<Candidate<'a>> {
                 continue;
             };
             if let Placement::Point(point) = label.place {
-                let at = tile.project(point);
-                if !tile.contains(point) || !in_view(at, scene.viewport) {
+                // Names near the edge of the globe would hang over it.
+                let shown = tile
+                    .project(point)
+                    .is_some_and(|at| in_view(at, scene.viewport))
+                    && tile.facing(point) > MIN_FACING;
+                if !tile.contains(point) || !shown {
                     continue;
                 }
             }
@@ -365,7 +371,9 @@ fn spots(candidate: &Candidate, text: &ShapedText, zoom: f32) -> Vec<Spot> {
 
     match &label.place {
         Placement::Point(point) => {
-            let at = tile.project(*point);
+            let Some(at) = tile.project(*point) else {
+                return Vec::new();
+            };
             let boxes = match label.kind {
                 LabelKind::Poi(_) => {
                     let radius = badge_radius(zoom);
@@ -390,7 +398,15 @@ fn spots(candidate: &Candidate, text: &ShapedText, zoom: f32) -> Vec<Spot> {
             }]
         }
         Placement::Line(line) => {
-            let path = Path::new(line.iter().map(|point| tile.project(*point)));
+            // A line that goes behind the globe is not named.
+            let Some(points) = line
+                .iter()
+                .map(|point| tile.project(*point))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Vec::new();
+            };
+            let path = Path::new(points.into_iter());
             let is_shield = label.kind == LabelKind::Shield;
             if !is_shield && path.length() < size.x * 1.1 {
                 return Vec::new();
@@ -401,7 +417,7 @@ fn spots(candidate: &Candidate, text: &ShapedText, zoom: f32) -> Vec<Spot> {
                 .filter_map(|fraction| {
                     let centre = path.length() * fraction;
                     let (at, _) = path.at(centre)?;
-                    let inside = tile.unproject(at);
+                    let inside = tile.unproject(at)?;
                     if !tile.contains(inside) {
                         return None;
                     }

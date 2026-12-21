@@ -50,6 +50,8 @@ pub struct Theme {
 #[serde(deny_unknown_fields)]
 pub struct Colors {
     pub land: Color,
+    /// Around the globe.
+    pub sky: Color,
     pub water: Color,
     pub water_line: Color,
     pub wood: Color,

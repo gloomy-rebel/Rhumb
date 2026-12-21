@@ -1,24 +1,3 @@
-struct Paint {
-    color: vec4<f32>,
-    width: f32,
-    dash: f32,
-}
-
-struct Globals {
-    viewport: vec2<f32>,
-    scale: f32,
-    paints: array<Paint, 128>,
-}
-
-struct Tile {
-    right: vec2<f32>,
-    down: vec2<f32>,
-    origin: vec2<f32>,
-    size: f32,
-    clip: vec4<f32>,
-}
-
-@group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var<uniform> tile: Tile;
 
 struct Varying {
@@ -26,6 +5,7 @@ struct Varying {
     @location(0) local: vec2<f32>,
     @location(1) distance: f32,
     @location(2) @interpolate(flat) paint: u32,
+    @location(3) facing: f32,
 }
 
 @vertex
@@ -35,22 +15,23 @@ fn vertex(
     @location(2) distance: f32,
     @builtin(instance_index) paint: u32,
 ) -> Varying {
-    let grow = normal * globals.paints[paint].width * 0.5 / tile.size;
+    let grow = normal * globals.paints[paint].width * 0.5 / tile.extent;
     let local = vec2<f32>(position) / 8192.0 + grow;
-    let at = tile.origin + tile.right * local.x + tile.down * local.y;
+    let at = place(tile.origin, tile.extent, tile.world, tile.world_size, local, 0.0);
     var out: Varying;
-    out.position = vec4(at / globals.viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+    out.position = to_clip(at.xyz);
     out.local = local;
-    out.distance = distance * tile.size;
+    out.distance = distance * tile.extent;
     out.paint = paint;
+    out.facing = at.w;
     return out;
 }
 
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
     // Neighbouring tiles overlap by a hair, so no gap can show between them.
-    let seam = 0.6 / (tile.size * globals.scale);
-    if any(in.local < tile.clip.xy - seam) || any(in.local > tile.clip.zw + seam) {
+    let seam = 0.6 / (tile.extent * globals.scale);
+    if in.facing < 0.0 || any(in.local < tile.clip.xy - seam) || any(in.local > tile.clip.zw + seam) {
         discard;
     }
     let paint = globals.paints[in.paint];

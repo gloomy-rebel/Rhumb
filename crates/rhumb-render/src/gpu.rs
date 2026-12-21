@@ -5,11 +5,16 @@ use crate::map::Frame;
 use crate::mesh::{TileMesh, Vertex};
 use crate::placement::Instance;
 use crate::route::RouteVertex;
+use crate::style::Kind;
 use bytemuck::{Pod, Zeroable};
+use rhumb_geo::{Projection, UnwrappedTile, World};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Cells along each edge of a picture laid over the globe.
+const GLOBE_CELLS: u32 = 16;
 const SAMPLES: u32 = 4;
 const MAX_PAINTS: usize = 128;
 const MAX_PANELS: usize = 16;
@@ -54,34 +59,129 @@ struct GpuPaint {
     padding: [f32; 2],
 }
 
+/// Builds a shader that draws the ground, with the shared code of `view.wgsl` in front.
+macro_rules! ground_shader {
+    ($name:literal) => {
+        wgpu::ShaderModuleDescriptor {
+            label: Some($name),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(concat!(
+                include_str!("shaders/view.wgsl"),
+                include_str!(concat!("shaders/", $name, ".wgsl")),
+            ))),
+        }
+    };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     viewport: [f32; 2],
     scale: f32,
-    padding: f32,
+    globe: f32,
+    matrix: [[f32; 4]; 4],
+    east: [f32; 4],
+    south: [f32; 4],
+    up: [f32; 4],
+    eye: [f32; 4],
+    roof: [f32; 4],
+    wall: [f32; 4],
+    raise: f32,
+    padding: [f32; 3],
     paints: [GpuPaint; MAX_PAINTS],
 }
 
+/// Where a tile goes, as `Tile` in `view.wgsl` has it.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuTilePlace {
-    right: [f32; 2],
-    down: [f32; 2],
     origin: [f32; 2],
-    size: f32,
+    world: [f32; 2],
+    extent: f32,
+    world_size: f32,
+    metres: f32,
     padding: f32,
     clip: [f32; 4],
 }
 
-/// Where an image tile goes, as one instance.
+impl GpuTilePlace {
+    fn new(tile: UnwrappedTile, clip: [f32; 4], projection: &Projection) -> Self {
+        let (origin, size) = (tile.origin(), tile.size());
+        let middle = World::new(origin.x + size / 2.0, origin.y + size / 2.0);
+        let scale = projection.world_size;
+        Self {
+            origin: [
+                ((origin.x - projection.centre.x) * scale) as f32,
+                ((origin.y - projection.centre.y) * scale) as f32,
+            ],
+            world: [origin.x as f32, origin.y as f32],
+            extent: (size * scale) as f32,
+            world_size: size as f32,
+            metres: projection.pixels_per_metre(middle) as f32,
+            padding: 0.0,
+            clip,
+        }
+    }
+}
+
+/// A picture laid over a tile, as one instance of `image.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuImagePlace {
-    right: [f32; 2],
-    down: [f32; 2],
     origin: [f32; 2],
+    world: [f32; 2],
+    sizes: [f32; 2],
+    cells: f32,
+    /// 1 or -1 for a cap over the north or south pole, 0 for a tile.
+    pole: f32,
     clip: [f32; 4],
+    color: [f32; 4],
+}
+
+impl GpuImagePlace {
+    fn new(tile: UnwrappedTile, clip: [f32; 4], color: [f32; 4], projection: &Projection) -> Self {
+        let place = GpuTilePlace::new(tile, clip, projection);
+        let cells = if projection.globe > 0.0 {
+            // The largest tiles bend the most.
+            GLOBE_CELLS << u32::from(tile.id.z <= 2)
+        } else {
+            1
+        };
+        Self {
+            origin: place.origin,
+            world: place.world,
+            sizes: [place.extent, place.world_size],
+            cells: cells as f32,
+            pole: 0.0,
+            clip,
+            color,
+        }
+    }
+
+    /// A cap over a pole, for one copy of the world.
+    fn cap(wrap: i32, pole: f32, color: [f32; 4], projection: &Projection) -> Self {
+        let tile = UnwrappedTile {
+            id: rhumb_geo::TileId::new(0, 0, 0),
+            wrap,
+        };
+        Self {
+            pole,
+            cells: (GLOBE_CELLS * 2) as f32,
+            ..Self::new(tile, [0.0, 0.0, 1.0, 1.0], color, projection)
+        }
+    }
+
+    fn vertices(&self) -> u32 {
+        let cells = self.cells as u32;
+        cells * cells * 6
+    }
+}
+
+/// Which picture to draw over which tile.
+#[derive(Debug, Clone, Copy)]
+struct ImageCommand {
+    /// The picture, or `None` for plain colour.
+    image: Option<u64>,
+    vertices: u32,
 }
 
 #[repr(C)]
@@ -125,9 +225,17 @@ pub struct Renderer {
     commands: Vec<DrawCommand>,
     image_pipeline: wgpu::RenderPipeline,
     images: HashMap<u64, GpuImage>,
-    /// The image drawn by each instance in `image_places`.
-    image_commands: Vec<u64>,
+    /// The picture drawn by each instance in `image_places`: first the land of the globe,
+    /// then imagery, then hill shading.
+    image_commands: Vec<ImageCommand>,
     image_places: Growing,
+    /// How many of the commands are land and imagery.
+    ground_commands: usize,
+    /// The map commands drawn below the hill shading.
+    below_shading: usize,
+    white_group: wgpu::BindGroup,
+    building_pipeline: wgpu::RenderPipeline,
+    building_commands: Vec<DrawCommand>,
 
     route_pipeline: wgpu::RenderPipeline,
     routes: Growing,
@@ -216,6 +324,7 @@ impl Growing {
 struct Targets {
     size: (u32, u32),
     multisampled: wgpu::TextureView,
+    depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
     /// The sharp and the blurred map together.
@@ -226,7 +335,7 @@ struct Targets {
 
 impl Renderer {
     /// Creates a renderer that draws to targets of the given format.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let uniform_layout = |label, dynamic, size| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -315,42 +424,88 @@ impl Renderer {
             None,
         );
 
+        let white = device.create_texture(&texture(
+            "rhumb white",
+            (1, 1),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        ));
+        queue.write_texture(
+            white.as_image_copy(),
+            &[255; 4],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let white_group = texture_group(
+            device,
+            &texture_layout,
+            &sampler,
+            &white.create_view(&Default::default()),
+            None,
+        );
+        let mesh_buffers = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Sint16x2, 1 => Snorm16x2, 2 => Float32
+            ],
+        }];
         let map_pipeline = pipeline(
             device,
             &PipelineOptions {
-                shader: wgpu::include_wgsl!("shaders/map.wgsl"),
+                shader: ground_shader!("map"),
                 fragment: "fragment",
                 layouts: &[&globals_layout, &places_layout],
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Sint16x2, 1 => Snorm16x2, 2 => Float32
-                    ],
-                }],
+                buffers: &mesh_buffers,
                 strip: false,
                 samples: SAMPLES,
                 format: SCENE_FORMAT,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                depth: Some(Depth::Ignore),
+            },
+        );
+        let building_pipeline = pipeline(
+            device,
+            &PipelineOptions {
+                shader: ground_shader!("building"),
+                fragment: "fragment",
+                layouts: &[&globals_layout, &places_layout],
+                buffers: &mesh_buffers,
+                strip: false,
+                samples: SAMPLES,
+                format: SCENE_FORMAT,
+                blend: None,
+                depth: Some(Depth::Solid),
             },
         );
         let image_pipeline = pipeline(
             device,
             &PipelineOptions {
-                shader: wgpu::include_wgsl!("shaders/image.wgsl"),
+                shader: ground_shader!("image"),
                 fragment: "fragment",
                 layouts: &[&globals_layout, &texture_layout],
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: size_of::<GpuImagePlace>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4
+                        0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2,
+                        4 => Float32x4, 5 => Float32x4
                     ],
                 }],
-                strip: true,
+                strip: false,
                 samples: SAMPLES,
                 format: SCENE_FORMAT,
-                blend: None,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                depth: Some(Depth::Ignore),
             },
         );
         let route_pipeline = pipeline(
@@ -368,6 +523,7 @@ impl Renderer {
                 samples: SAMPLES,
                 format: SCENE_FORMAT,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                depth: Some(Depth::Ignore),
             },
         );
         let glyph_pipeline = pipeline(
@@ -388,6 +544,7 @@ impl Renderer {
                 samples: SAMPLES,
                 format: SCENE_FORMAT,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                depth: Some(Depth::Ignore),
             },
         );
         let screen_pipeline = |fragment, layouts, format| {
@@ -402,6 +559,7 @@ impl Renderer {
                     samples: 1,
                     format,
                     blend: None,
+                    depth: None,
                 },
             )
         };
@@ -432,6 +590,11 @@ impl Renderer {
             images: HashMap::new(),
             image_commands: Vec::new(),
             image_places: Growing::new(device, wgpu::BufferUsages::VERTEX),
+            ground_commands: 0,
+            below_shading: 0,
+            white_group,
+            building_pipeline,
+            building_commands: Vec::new(),
             route_pipeline,
             routes: Growing::new(device, wgpu::BufferUsages::VERTEX),
             route_vertices: 0,
@@ -465,7 +628,14 @@ impl Renderer {
         if self.targets.as_ref().is_none_or(|t| t.size != pixels) {
             self.targets = Some(self.create_targets(device, pixels));
         }
-        let [r, g, b] = frame.theme.colors.land.0.map(f64::from);
+        let colors = &frame.theme.colors;
+        // Around the globe is the sky; on the flat map, unloaded places show bare land.
+        let clear = if frame.projection.globe > 0.0 {
+            colors.sky
+        } else {
+            colors.land
+        };
+        let [r, g, b] = clear.0.map(f64::from);
         self.background = wgpu::Color { r, g, b, a: 1.0 };
 
         self.prepare_globals(queue, frame, area);
@@ -484,6 +654,28 @@ impl Renderer {
         let mut globals = Globals::zeroed();
         globals.viewport = [area.width, area.height];
         globals.scale = area.scale;
+        let projection = &frame.projection;
+        globals.globe = projection.globe as f32;
+        globals.matrix = projection.clip_from_frame().as_mat4().to_cols_array_2d();
+        let [east, south, up] = projection
+            .basis()
+            .map(|row| row.as_vec3().extend(0.0).into());
+        (globals.east, globals.south, globals.up) = (east, south, up);
+        globals.eye = projection
+            .eye
+            .as_vec3()
+            .extend(projection.radius as f32)
+            .into();
+        let colors = &frame.theme.colors;
+        globals.roof = colors.building.with_alpha(1.0);
+        // Walls are the roof in shadow.
+        let shadow = if frame.theme.dark { 0.7 } else { 0.9 };
+        globals.wall = colors
+            .building
+            .with_alpha(1.0)
+            .map(|channel| channel * shadow);
+        globals.wall[3] = 1.0;
+        globals.raise = frame.raise;
         debug_assert!(frame.paints.len() <= MAX_PAINTS);
         for (slot, (_, paint)) in globals.paints.iter_mut().zip(&frame.paints) {
             *slot = GpuPaint {
@@ -497,33 +689,74 @@ impl Renderer {
     }
 
     fn prepare_tiles(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+        let projection = &frame.projection;
         let stride = self.place_stride as usize;
         let mut places = vec![0; stride * frame.tiles.len().max(1)];
         for (tile, bytes) in frame.tiles.iter().zip(places.chunks_mut(stride)) {
-            let place = GpuTilePlace {
-                right: tile.right.into(),
-                down: tile.down.into(),
-                origin: tile.origin.into(),
-                size: tile.right.length(),
-                padding: 0.0,
-                clip: tile.clip,
-            };
+            let place = GpuTilePlace::new(tile.tile, tile.clip, projection);
             bytes[..size_of::<GpuTilePlace>()].copy_from_slice(bytemuck::bytes_of(&place));
         }
-        let image_places: Vec<GpuImagePlace> = frame
-            .images
-            .iter()
-            .map(|image| GpuImagePlace {
-                right: image.right.into(),
-                down: image.down.into(),
-                origin: image.origin.into(),
-                clip: image.clip,
-            })
-            .collect();
+
+        // The land of the globe, imagery and hill shading are all pictures over tiles.
+        let mut image_places = Vec::new();
+        self.image_commands.clear();
+        let commands = &mut self.image_commands;
+        let mut add = |place: GpuImagePlace, image| {
+            commands.push(ImageCommand {
+                image,
+                vertices: place.vertices(),
+            });
+            image_places.push(place);
+        };
+        let globe_land = if projection.globe > 0.0 {
+            frame.tiles.len()
+        } else {
+            0
+        };
+        let caps = if projection.globe > 0.0 { 4 } else { 0 };
+        self.ground_commands = caps + globe_land + frame.images.len();
+        let colors = &frame.theme.colors;
+        if caps > 0 {
+            // The sea around the North Pole and the ice of Antarctica, on the world in view
+            // and the one beside it.
+            let wrap = projection.centre.x.floor() as i32;
+            let side = if projection.centre.x.fract() < 0.5 {
+                -1
+            } else {
+                1
+            };
+            for wrap in [wrap, wrap + side] {
+                add(
+                    GpuImagePlace::cap(wrap, 1.0, colors.water.with_alpha(1.0), projection),
+                    None,
+                );
+                add(
+                    GpuImagePlace::cap(wrap, -1.0, colors.ice.with_alpha(1.0), projection),
+                    None,
+                );
+            }
+        }
+        if globe_land > 0 {
+            let land = colors.land.with_alpha(1.0);
+            for tile in &frame.tiles {
+                add(
+                    GpuImagePlace::new(tile.tile, tile.clip, land, projection),
+                    None,
+                );
+            }
+        }
+        for image in &frame.images {
+            let place = GpuImagePlace::new(image.tile, image.clip, [1.0; 4], projection);
+            add(place, Some(image.data.id));
+        }
+        let shade = [1.0, 1.0, 1.0, frame.shade_opacity];
+        for image in &frame.shades {
+            let place = GpuImagePlace::new(image.tile, image.clip, shade, projection);
+            add(place, Some(image.data.id));
+        }
         self.image_places
             .write(device, queue, bytemuck::cast_slice(&image_places));
-        self.image_commands = frame.images.iter().map(|image| image.data.id).collect();
-        for image in &frame.images {
+        for image in frame.images.iter().chain(&frame.shades) {
             let data = &image.data;
             if !self.images.contains_key(&data.id) {
                 let group = self.upload_image(device, queue, data);
@@ -561,6 +794,7 @@ impl Renderer {
         self.images.retain(|_, image| image.used >= oldest);
 
         self.commands.clear();
+        self.below_shading = 0;
         for (paint, (kind, _)) in frame.paints.iter().take(MAX_PAINTS).enumerate() {
             for (index, tile) in frame.tiles.iter().enumerate() {
                 let indices = tile.data.mesh.range(*kind);
@@ -571,6 +805,26 @@ impl Renderer {
                         paint: paint as u32,
                         indices,
                     });
+                }
+            }
+            // Hills are shaded above areas and water, and below roads and names.
+            if *kind == Kind::Water {
+                self.below_shading = self.commands.len();
+            }
+        }
+        self.building_commands.clear();
+        if frame.raise > 0.0 {
+            for (index, tile) in frame.tiles.iter().enumerate() {
+                for kind in [Kind::Building, Kind::BuildingWall] {
+                    let indices = tile.data.mesh.range(kind);
+                    if !indices.is_empty() {
+                        self.building_commands.push(DrawCommand {
+                            mesh: tile.data.mesh.id,
+                            place: index as u32 * self.place_stride,
+                            paint: 0,
+                            indices,
+                        });
+                    }
                 }
             }
         }
@@ -693,32 +947,21 @@ impl Renderer {
                 &targets.multisampled,
                 Some(&targets.scene),
                 wgpu::LoadOp::Clear(self.background),
+                Some(&targets.depth),
             );
             pass.set_bind_group(0, &self.globals_group, &[]);
-            if !self.image_commands.is_empty() {
-                pass.set_pipeline(&self.image_pipeline);
-                pass.set_vertex_buffer(0, self.image_places.buffer.slice(..));
-                for (index, id) in (0..).zip(&self.image_commands) {
-                    if let Some(image) = self.images.get(id) {
-                        pass.set_bind_group(1, &image.group, &[]);
-                        pass.draw(0..4, index..index + 1);
-                    }
-                }
-            }
-            pass.set_pipeline(&self.map_pipeline);
-            let mut bound = None;
-            for command in &self.commands {
-                let Some(mesh) = self.meshes.get(&command.mesh) else {
-                    continue;
-                };
-                if bound != Some(command.place) {
-                    pass.set_bind_group(1, places, &[command.place]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    bound = Some(command.place);
-                }
-                pass.draw_indexed(command.indices.clone(), 0, command.paint..command.paint + 1);
-            }
+            let (ground, shading) = self.image_commands.split_at(self.ground_commands);
+            self.draw_images(&mut pass, ground, 0);
+            let (below, above) = self.commands.split_at(self.below_shading);
+            self.draw_meshes(&mut pass, &self.map_pipeline, places, below);
+            self.draw_images(&mut pass, shading, self.ground_commands as u32);
+            self.draw_meshes(&mut pass, &self.map_pipeline, places, above);
+            self.draw_meshes(
+                &mut pass,
+                &self.building_pipeline,
+                places,
+                &self.building_commands,
+            );
             if self.route_vertices > 0 {
                 pass.set_pipeline(&self.route_pipeline);
                 pass.set_vertex_buffer(0, self.routes.buffer.slice(..));
@@ -742,7 +985,7 @@ impl Renderer {
                 (&self.blur_down_pipeline, group_b, small_a),
             ];
             for (pipeline, source, view) in steps {
-                let mut pass = begin(encoder, view, None, wgpu::LoadOp::Load);
+                let mut pass = begin(encoder, view, None, wgpu::LoadOp::Load, None);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.screen_group, &[]);
                 pass.set_bind_group(1, source, &[]);
@@ -750,7 +993,7 @@ impl Renderer {
             }
         }
 
-        let mut pass = begin(encoder, target, None, wgpu::LoadOp::Load);
+        let mut pass = begin(encoder, target, None, wgpu::LoadOp::Load, None);
         let (width, height) = targets.size;
         pass.set_viewport(
             position.0,
@@ -765,6 +1008,52 @@ impl Renderer {
         pass.set_bind_group(0, &self.screen_group, &[]);
         pass.set_bind_group(1, &targets.compose_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Draws pictures over tiles; the first command is instance `first`.
+    fn draw_images(&self, pass: &mut wgpu::RenderPass<'_>, commands: &[ImageCommand], first: u32) {
+        if commands.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.image_pipeline);
+        pass.set_vertex_buffer(0, self.image_places.buffer.slice(..));
+        for (index, command) in (first..).zip(commands) {
+            let group = match command.image {
+                Some(id) => match self.images.get(&id) {
+                    Some(image) => &image.group,
+                    None => continue,
+                },
+                None => &self.white_group,
+            };
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(0..command.vertices, index..index + 1);
+        }
+    }
+
+    fn draw_meshes(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        places: &wgpu::BindGroup,
+        commands: &[DrawCommand],
+    ) {
+        if commands.is_empty() {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        let mut bound = None;
+        for command in commands {
+            let Some(mesh) = self.meshes.get(&command.mesh) else {
+                continue;
+            };
+            if bound != Some(command.place) {
+                pass.set_bind_group(1, places, &[command.place]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                bound = Some(command.place);
+            }
+            pass.draw_indexed(command.indices.clone(), 0, command.paint..command.paint + 1);
+        }
     }
 
     fn create_targets(&self, device: &wgpu::Device, size: (u32, u32)) -> Targets {
@@ -786,8 +1075,12 @@ impl Renderer {
             (view, group)
         };
         let small = [small(), small()];
+        let depth = device
+            .create_texture(&texture("rhumb depth", size, SAMPLES, DEPTH_FORMAT, drawn))
+            .create_view(&Default::default());
         Targets {
             size,
+            depth,
             multisampled: view("rhumb multisampled", size, SAMPLES, drawn),
             compose_group: texture_group(
                 device,
@@ -839,6 +1132,7 @@ fn begin<'a>(
     view: &wgpu::TextureView,
     resolve_target: Option<&wgpu::TextureView>,
     load: wgpu::LoadOp<wgpu::Color>,
+    depth: Option<&wgpu::TextureView>,
 ) -> wgpu::RenderPass<'a> {
     let store = if resolve_target.is_some() {
         wgpu::StoreOp::Discard
@@ -853,7 +1147,14 @@ fn begin<'a>(
             resolve_target,
             ops: wgpu::Operations { load, store },
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
         timestamp_writes: None,
         occlusion_query_set: None,
     })
@@ -909,6 +1210,15 @@ fn texture_group(
     })
 }
 
+/// How a pipeline uses the depth of what is already drawn.
+#[derive(Debug, Clone, Copy)]
+enum Depth {
+    /// Drawn in order, over everything before.
+    Ignore,
+    /// Hides what is behind and is hidden by what is in front, like solid things.
+    Solid,
+}
+
 struct PipelineOptions<'a> {
     shader: wgpu::ShaderModuleDescriptor<'a>,
     fragment: &'a str,
@@ -918,6 +1228,8 @@ struct PipelineOptions<'a> {
     samples: u32,
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
+    /// For pipelines that draw into a pass with depth.
+    depth: Option<Depth>,
 }
 
 fn pipeline(device: &wgpu::Device, options: &PipelineOptions) -> wgpu::RenderPipeline {
@@ -954,7 +1266,16 @@ fn pipeline(device: &wgpu::Device, options: &PipelineOptions) -> wgpu::RenderPip
             },
             ..Default::default()
         },
-        depth_stencil: None,
+        depth_stencil: options.depth.map(|depth| wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: matches!(depth, Depth::Solid),
+            depth_compare: match depth {
+                Depth::Ignore => wgpu::CompareFunction::Always,
+                Depth::Solid => wgpu::CompareFunction::Less,
+            },
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
         multisample: wgpu::MultisampleState {
             count: options.samples,
             ..Default::default()

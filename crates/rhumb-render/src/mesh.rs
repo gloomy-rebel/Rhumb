@@ -8,6 +8,7 @@ use lyon::tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
 use rhumb_tiles::{Feature, Geometry, Point, VectorTile};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,7 +21,8 @@ pub(crate) struct Vertex {
     pub position: [i16; 2],
     /// Direction in which lines grow, or zero for areas.
     pub normal: [i16; 2],
-    /// Distance from the start of a line, in tile widths.
+    /// Distance from the start of a line, in tile widths. For buildings, the height in
+    /// metres.
     pub distance: f32,
 }
 
@@ -34,9 +36,19 @@ pub struct TileMesh {
     ranges: Vec<Range<u32>>,
 }
 
+/// Tiles up to this zoom level may be bent around the globe, so their triangles are kept
+/// small.
+const ROUND_UNTIL: u8 = 6;
+
 impl TileMesh {
-    pub fn build(tile: &VectorTile) -> Self {
+    /// Builds the triangles of a tile at zoom level `z`.
+    pub fn build(tile: &VectorTile, z: u8) -> Self {
         let mut builder = Builder::new();
+        builder.longest = match z {
+            0..=2 => Some(UNITS / 32.0),
+            3..=ROUND_UNTIL => Some(UNITS / 16.0),
+            _ => None,
+        };
         for layer in &tile.layers {
             for feature in &layer.features {
                 builder.feature(&layer.name, feature);
@@ -60,6 +72,8 @@ struct Builder {
     vertices: Vec<Vertex>,
     groups: Vec<Vec<u32>>,
     fill: FillTessellator,
+    /// The longest edge allowed, in units, if triangles have to bend with the globe.
+    longest: Option<f32>,
 }
 
 impl Builder {
@@ -68,6 +82,7 @@ impl Builder {
             vertices: Vec::new(),
             groups: vec![Vec::new(); Kind::COUNT],
             fill: FillTessellator::new(),
+            longest: None,
         }
     }
 
@@ -95,14 +110,21 @@ impl Builder {
             return;
         };
         match &feature.geometry {
-            Geometry::Rings(rings) => {
-                self.area(kind, rings);
-                if kind == Kind::Building {
-                    for ring in rings {
-                        self.line(Kind::BuildingEdge, ring, false);
-                    }
+            Geometry::Rings(rings) if kind == Kind::Building => {
+                let number = |key| feature.number(key).map_or(0.0, |v| v as f32);
+                // Buildings without a height are given a typical one.
+                let height = feature
+                    .number("render_height")
+                    .map_or(6.0, |v| v as f32)
+                    .clamp(0.0, 1000.0);
+                let base = number("render_min_height").clamp(0.0, height);
+                self.area(kind, rings, height);
+                self.walls(rings, base, height);
+                for ring in rings {
+                    self.line(Kind::BuildingEdge, ring, false);
                 }
             }
+            Geometry::Rings(rings) => self.area(kind, rings, 0.0),
             Geometry::Lines(lines) => {
                 let round = !matches!(kind, Kind::Road(Level::Tunnel | Level::Bridge, _));
                 for line in lines {
@@ -113,7 +135,7 @@ impl Builder {
         }
     }
 
-    fn area(&mut self, kind: Kind, rings: &[Vec<Point>]) {
+    fn area(&mut self, kind: Kind, rings: &[Vec<Point>], height: f32) {
         let mut path = Path::builder();
         for ring in rings {
             let ring = match ring.as_slice() {
@@ -139,7 +161,7 @@ impl Builder {
             &mut BuffersBuilder::new(&mut buffers, |vertex: FillVertex| Vertex {
                 position: vertex.position().to_array().map(to_unit),
                 normal: [0, 0],
-                distance: 0.0,
+                distance: height,
             }),
         );
         if let Err(error) = result {
@@ -148,13 +170,126 @@ impl Builder {
         }
         let base = self.vertices.len() as u32;
         self.vertices.extend(buffers.vertices);
-        self.groups[kind.index()].extend(buffers.indices.into_iter().map(|index| base + index));
+        let indices = buffers.indices.into_iter().map(|index| base + index);
+        match self.longest {
+            Some(longest) => {
+                let indices: Vec<u32> = indices.collect();
+                let mut middles = HashMap::new();
+                for triangle in indices.as_chunks::<3>().0 {
+                    let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+                    self.subdivide(kind, [a, b, c], longest, &mut middles);
+                }
+            }
+            None => self.groups[kind.index()].extend(indices),
+        }
+    }
+
+    /// Splits a triangle until no edge is longer than `longest`. Whether an edge is split
+    /// depends on the edge alone, so neighbours split shared edges alike and no cracks open.
+    fn subdivide(
+        &mut self,
+        kind: Kind,
+        [a, b, c]: [u32; 3],
+        longest: f32,
+        middles: &mut HashMap<(u32, u32), u32>,
+    ) {
+        let long = |builder: &Self, from: u32, to: u32| {
+            let [p, q] = [from, to].map(|i| builder.vertices[i as usize].position);
+            let (dx, dy) = (f32::from(p[0] - q[0]), f32::from(p[1] - q[1]));
+            dx.hypot(dy) > longest
+        };
+        let mut middle = |builder: &mut Self, from: u32, to: u32| {
+            *middles
+                .entry((from.min(to), from.max(to)))
+                .or_insert_with(|| {
+                    let [p, q] = [from, to].map(|i| builder.vertices[i as usize]);
+                    let position = [0, 1].map(|axis| {
+                        ((i32::from(p.position[axis]) + i32::from(q.position[axis])) / 2) as i16
+                    });
+                    builder.vertices.push(Vertex { position, ..p });
+                    builder.vertices.len() as u32 - 1
+                })
+        };
+        let split = [long(self, a, b), long(self, b, c), long(self, c, a)];
+        let parts: Vec<[u32; 3]> = match split {
+            [false, false, false] => {
+                self.groups[kind.index()].extend([a, b, c]);
+                return;
+            }
+            [true, true, true] => {
+                let (ab, bc, ca) = (middle(self, a, b), middle(self, b, c), middle(self, c, a));
+                vec![[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+            }
+            // Turn the triangle so that the split edges come first, then handle the rest.
+            [true, false, false] => {
+                let ab = middle(self, a, b);
+                vec![[a, ab, c], [ab, b, c]]
+            }
+            [false, true, false] => {
+                let bc = middle(self, b, c);
+                vec![[b, bc, a], [bc, c, a]]
+            }
+            [false, false, true] => {
+                let ca = middle(self, c, a);
+                vec![[c, ca, b], [ca, a, b]]
+            }
+            [true, true, false] => {
+                let (ab, bc) = (middle(self, a, b), middle(self, b, c));
+                vec![[a, ab, c], [ab, bc, c], [ab, b, bc]]
+            }
+            [false, true, true] => {
+                let (bc, ca) = (middle(self, b, c), middle(self, c, a));
+                vec![[b, bc, a], [bc, ca, a], [bc, c, ca]]
+            }
+            [true, false, true] => {
+                let (ca, ab) = (middle(self, c, a), middle(self, a, b));
+                vec![[c, ca, b], [ca, ab, b], [ca, a, ab]]
+            }
+        };
+        for part in parts {
+            self.subdivide(kind, part, longest, middles);
+        }
+    }
+
+    /// Adds the sides of a raised building, facing outwards.
+    fn walls(&mut self, rings: &[Vec<Point>], base: f32, height: f32) {
+        if height <= base {
+            return;
+        }
+        let signed_area = |ring: &[Point]| {
+            ring.windows(2)
+                .map(|pair| pair[0][0] * pair[1][1] - pair[1][0] * pair[0][1])
+                .sum::<f32>()
+        };
+        let outer = rings.first().map_or(1.0, |ring| signed_area(ring).signum());
+        for ring in rings {
+            let sign = signed_area(ring).signum();
+            // Holes face into themselves, outer rings away from themselves.
+            let flip = if sign == outer { -sign } else { sign };
+            for pair in ring.windows(2) {
+                let [from, to] = [pair[0], pair[1]];
+                let delta = [to[0] - from[0], to[1] - from[1]];
+                let length = delta[0].hypot(delta[1]);
+                if length <= 0.0 {
+                    continue;
+                }
+                let normal = [-delta[1] / length * flip, delta[0] / length * flip];
+                let a = self.push(from, normal, base);
+                let b = self.push(to, normal, base);
+                let c = self.push(from, normal, height);
+                let d = self.push(to, normal, height);
+                self.groups[Kind::BuildingWall.index()].extend([a, b, c, c, b, d]);
+            }
+        }
     }
 
     /// Builds a line whose width is decided later, by moving vertices along their normals.
     fn line(&mut self, kind: Kind, line: &[Point], round_ends: bool) {
         let mut points = line.to_vec();
         points.dedup();
+        if let Some(longest) = self.longest {
+            points = densify(&points, longest / UNITS);
+        }
         let mut distance = 0.0;
         let mut previous: Option<[f32; 2]> = None;
         let count = points.len();
@@ -234,6 +369,25 @@ impl Builder {
         });
         index
     }
+}
+
+/// Adds points to a line so that no part of it is longer than `longest`.
+fn densify(points: &[Point], longest: f32) -> Vec<Point> {
+    let mut out = Vec::with_capacity(points.len());
+    for pair in points.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let steps = (length / longest).ceil().max(1.0) as usize;
+        for step in 0..steps {
+            let t = step as f32 / steps as f32;
+            out.push([
+                from[0] + (to[0] - from[0]) * t,
+                from[1] + (to[1] - from[1]) * t,
+            ]);
+        }
+    }
+    out.extend(points.last());
+    out
 }
 
 fn to_unit(value: f32) -> i16 {
@@ -325,12 +479,65 @@ mod tests {
     use rhumb_tiles::Layer;
 
     fn mesh(layer: &str, geometry: Geometry, class: &str) -> TileMesh {
-        TileMesh::build(&VectorTile {
-            layers: vec![Layer {
-                name: layer.into(),
-                features: vec![Feature::new(geometry, [("class", class)])],
-            }],
-        })
+        mesh_at(layer, geometry, class, 14)
+    }
+
+    fn mesh_at(layer: &str, geometry: Geometry, class: &str, z: u8) -> TileMesh {
+        TileMesh::build(
+            &VectorTile {
+                layers: vec![Layer {
+                    name: layer.into(),
+                    features: vec![Feature::new(geometry, [("class", class)])],
+                }],
+            },
+            z,
+        )
+    }
+
+    fn square(min: f32, max: f32) -> Vec<Point> {
+        vec![[min, min], [max, min], [max, max], [min, max], [min, min]]
+    }
+
+    #[test]
+    fn tiles_for_the_globe_have_small_triangles_and_no_gaps() {
+        let mesh = mesh_at("water", Geometry::Rings(vec![square(0.0, 1.0)]), "lake", 4);
+        assert!((covered(&mesh, Kind::Water, 0.0) - 1.0).abs() < 1e-3);
+        let range = mesh.range(Kind::Water);
+        let indices = &mesh.indices[range.start as usize..range.end as usize];
+        assert!(indices.len() / 3 >= 2 * 16 * 16);
+        for triangle in indices.chunks(3) {
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let [p, q] = [triangle[i], triangle[j]].map(|v| mesh.vertices[v as usize].position);
+                let length = f32::from(p[0] - q[0]).hypot(f32::from(p[1] - q[1]));
+                assert!(length <= UNITS / 16.0 + 1.0, "{length}");
+            }
+        }
+    }
+
+    #[test]
+    fn buildings_get_walls_that_face_outwards() {
+        let feature = Feature::new(Geometry::Rings(vec![square(0.25, 0.75)]), [])
+            .with_number("render_height", 30.0);
+        let mesh = TileMesh::build(
+            &VectorTile {
+                layers: vec![Layer {
+                    name: "building".into(),
+                    features: vec![feature],
+                }],
+            },
+            14,
+        );
+        let range = mesh.range(Kind::Building);
+        let roof = mesh.vertices[mesh.indices[range.start as usize] as usize];
+        assert_eq!(roof.distance, 30.0);
+        let range = mesh.range(Kind::BuildingWall);
+        assert_eq!(range.len(), 4 * 6);
+        for &index in &mesh.indices[range.start as usize..range.end as usize] {
+            let vertex = mesh.vertices[index as usize];
+            let at = vertex.position.map(|v| f32::from(v) / UNITS - 0.5);
+            let normal = vertex.normal.map(f32::from);
+            assert!(at[0] * normal[0] + at[1] * normal[1] > 0.0, "{vertex:?}");
+        }
     }
 
     /// Area covered by a kind, in tiles, after growing lines by `half_width`.
@@ -353,8 +560,6 @@ mod tests {
 
     #[test]
     fn holes_are_left_out() {
-        let square =
-            |min: f32, max: f32| vec![[min, min], [max, min], [max, max], [min, max], [min, min]];
         let rings = Geometry::Rings(vec![square(0.0, 1.0), square(0.25, 0.75)]);
         let mesh = mesh("water", rings, "lake");
         assert!((covered(&mesh, Kind::Water, 0.0) - 0.75).abs() < 1e-3);

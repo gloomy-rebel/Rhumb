@@ -28,8 +28,11 @@ pub enum Kind {
     Runway,
     Taxiway,
     Ferry,
+    /// Building footprints, which are also their roofs when raised.
     Building,
     BuildingEdge,
+    /// The sides of raised buildings.
+    BuildingWall,
     RegionBoundary,
     CountryBoundary,
     Road(Level, Road),
@@ -71,7 +74,7 @@ const ROADS: [Road; 10] = [
     Road::Motorway,
 ];
 
-const AREAS_AND_LINES: [Kind; 27] = [
+const AREAS_AND_LINES: [Kind; 28] = [
     Kind::Farmland,
     Kind::Residential,
     Kind::Commercial,
@@ -97,6 +100,7 @@ const AREAS_AND_LINES: [Kind; 27] = [
     Kind::Ferry,
     Kind::Building,
     Kind::BuildingEdge,
+    Kind::BuildingWall,
     Kind::RegionBoundary,
     Kind::CountryBoundary,
 ];

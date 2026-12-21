@@ -10,7 +10,7 @@ use crate::text::Typesetter;
 use crate::theme::{Color, Theme};
 use glam::Vec2;
 use lru::LruCache;
-use rhumb_geo::{Camera, TileId, UnwrappedTile, Viewport, World};
+use rhumb_geo::{Camera, Projection, TileId, UnwrappedTile, Viewport, World};
 use rhumb_tiles::{Point, VectorTile};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAX_TILE_ZOOM: u8 = 14;
 /// Imagery of about 10 m per pixel shows nothing new beyond this level.
 const MAX_IMAGE_ZOOM: u8 = 14;
+/// The terrain service has the whole world up to this level.
+const MAX_SHADE_ZOOM: u8 = 12;
+/// Buildings rise between these zoom levels.
+const RAISE_FROM: f32 = 15.0;
+const RAISED_AT: f32 = 16.0;
 /// Tiles that are not on the screen are dropped beyond this many bytes.
 const MEMORY_BUDGET: usize = 96 * 1024 * 1024;
 const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
@@ -87,9 +92,9 @@ pub struct TileData {
 }
 
 impl TileData {
-    /// Prepares a tile. This takes a while, so call it on a worker thread.
-    pub fn new(tile: &VectorTile, language: &str) -> Self {
-        let mesh = TileMesh::build(tile);
+    /// Prepares a tile of zoom level `z`. This takes a while, so call it on a worker thread.
+    pub fn new(z: u8, tile: &VectorTile, language: &str) -> Self {
+        let mesh = TileMesh::build(tile, z);
         let labels = label::labels(tile, language);
         Self {
             bytes: mesh.bytes() + labels.iter().map(Label::bytes).sum::<usize>(),
@@ -149,8 +154,10 @@ pub struct Map {
     /// Size of all tiles in memory.
     bytes: usize,
     ground: Ground,
-    images: LruCache<TileId, Arc<ImageTile>>,
-    image_bytes: usize,
+    imagery: ImageLayer,
+    shading: ImageLayer,
+    /// Whether hills are shaded on the map.
+    shades_hills: bool,
     atlas: SharedAtlas,
     typesetter: Typesetter,
     placer: Placer,
@@ -164,8 +171,14 @@ pub struct Map {
 pub struct Frame {
     pub(crate) theme: Arc<Theme>,
     pub(crate) paints: Vec<(Kind, Paint)>,
+    pub(crate) projection: Arc<Projection>,
     pub(crate) tiles: Vec<DrawnTile>,
     pub(crate) images: Vec<DrawnTile<ImageTile>>,
+    /// Hill shading, drawn above areas and water and below everything else.
+    pub(crate) shades: Vec<DrawnTile<ImageTile>>,
+    pub(crate) shade_opacity: f32,
+    /// How far buildings are raised, from 0 (flat) to 1.
+    pub(crate) raise: f32,
     pub(crate) routes: Vec<RouteVertex>,
     pub(crate) instances: Vec<Instance>,
     pub(crate) atlas: SharedAtlas,
@@ -175,20 +188,17 @@ pub struct Frame {
 #[derive(Debug)]
 pub(crate) struct DrawnTile<T = TileData> {
     pub data: Arc<T>,
-    tile: UnwrappedTile,
-    /// Screen position of the top-left corner.
-    pub origin: Vec2,
-    /// Screen vectors along the top and left edges.
-    pub right: Vec2,
-    pub down: Vec2,
+    pub tile: UnwrappedTile,
     /// The part of the tile to show, as left, top, right and bottom fractions.
     pub clip: [f32; 4],
+    projection: Arc<Projection>,
 }
 
 impl<T> Clone for DrawnTile<T> {
     fn clone(&self) -> Self {
         Self {
             data: Arc::clone(&self.data),
+            projection: Arc::clone(&self.projection),
             ..*self
         }
     }
@@ -199,29 +209,38 @@ impl<T> DrawnTile<T> {
         tile: UnwrappedTile,
         data: Arc<T>,
         clip: [f32; 4],
-        camera: &Camera,
-        viewport: Viewport,
+        projection: &Arc<Projection>,
     ) -> Self {
-        let edge = tile.size() * camera.world_size();
-        let right = glam::DVec2::from_angle(-camera.bearing) * edge;
         Self {
             data,
             tile,
-            origin: camera.world_to_screen(tile.origin(), viewport).as_vec2(),
-            right: right.as_vec2(),
-            down: right.perp().as_vec2(),
             clip,
+            projection: Arc::clone(projection),
         }
     }
 
-    pub fn project(&self, point: Point) -> Vec2 {
-        self.origin + self.right * point[0] + self.down * point[1]
+    /// Where a point of the tile appears on the screen, unless it is hidden.
+    pub fn project(&self, point: Point) -> Option<Vec2> {
+        self.projection
+            .project(self.to_world(point))
+            .map(|at| at.as_vec2())
     }
 
-    pub fn unproject(&self, at: Vec2) -> Point {
-        let delta = at - self.origin;
-        let scale = self.right.length_squared();
-        [self.right.dot(delta) / scale, self.down.dot(delta) / scale]
+    /// How squarely a point of the tile faces the camera, from 0 to 1.
+    pub fn facing(&self, point: Point) -> f64 {
+        self.projection.facing(self.to_world(point))
+    }
+
+    /// The point of the tile seen at a point on the screen.
+    pub fn unproject(&self, at: Vec2) -> Option<Point> {
+        let world = self.projection.unproject(at.as_dvec2())?;
+        let (origin, size) = (self.tile.origin(), self.tile.size());
+        // Use the copy of the world this tile belongs to.
+        let x = world.x - (world.x - origin.x).div_euclid(1.0);
+        Some([
+            ((x - origin.x) / size) as f32,
+            ((world.y - origin.y) / size) as f32,
+        ])
     }
 
     /// Whether a point lies in the visible part of this tile.
@@ -247,8 +266,9 @@ impl Map {
             tiles: LruCache::unbounded(),
             bytes: 0,
             ground: Ground::Map,
-            images: LruCache::unbounded(),
-            image_bytes: 0,
+            imagery: ImageLayer::new(MAX_IMAGE_ZOOM),
+            shading: ImageLayer::new(MAX_SHADE_ZOOM),
+            shades_hills: false,
             typesetter: Typesetter::new(atlas.clone()),
             atlas,
             placer: Placer::default(),
@@ -275,11 +295,7 @@ impl Map {
     }
 
     pub fn insert_image(&mut self, id: TileId, image: impl Into<Arc<ImageTile>>) {
-        let image = image.into();
-        self.image_bytes += image.pixels.len();
-        if let Some(replaced) = self.images.put(id, image) {
-            self.image_bytes -= replaced.pixels.len();
-        }
+        self.imagery.insert(id, image.into());
     }
 
     /// Imagery that should be loaded for this view, most important first.
@@ -287,9 +303,28 @@ impl Map {
         if !self.ground.has_imagery() {
             return Vec::new();
         }
-        let mut wanted = wanted(camera, viewport, MAX_IMAGE_ZOOM);
-        wanted.retain(|id| !self.images.contains(id));
-        wanted
+        self.imagery.missing(&camera.projection(viewport))
+    }
+
+    /// Turns hill shading on or off.
+    pub fn set_hill_shading(&mut self, on: bool) {
+        self.shades_hills = on;
+    }
+
+    fn shows_hills(&self) -> bool {
+        self.shades_hills && self.ground == Ground::Map
+    }
+
+    pub fn insert_shade(&mut self, id: TileId, shade: impl Into<Arc<ImageTile>>) {
+        self.shading.insert(id, shade.into());
+    }
+
+    /// Hill shading that should be loaded for this view, most important first.
+    pub fn missing_shades(&self, camera: &Camera, viewport: Viewport) -> Vec<TileId> {
+        if !self.shows_hills() {
+            return Vec::new();
+        }
+        self.shading.missing(&camera.projection(viewport))
     }
 
     /// Replaces all pins.
@@ -368,22 +403,22 @@ impl Map {
         places
     }
 
-    fn placed_pins(&self, camera: &Camera, viewport: Viewport) -> Vec<PlacedPin> {
+    fn placed_pins(&self, projection: &Projection) -> Vec<PlacedPin> {
         let place = |(index, pin): (usize, &Pin)| {
             // Use the copy of the world that is closest to the view.
-            let turns = (camera.centre.x - pin.position.x).round();
+            let turns = (projection.centre.x - pin.position.x).round();
             let nearest = World::new(pin.position.x + turns, pin.position.y);
-            PlacedPin {
+            Some(PlacedPin {
                 index,
-                tip: camera.world_to_screen(nearest, viewport).as_vec2(),
+                tip: projection.project(nearest)?.as_vec2(),
                 label: pin.label.clone(),
                 selected: pin.selected,
                 tint: pin
                     .tint
                     .map(|rgb| Color(rgb.map(|channel| f32::from(channel) / 255.0))),
-            }
+            })
         };
-        self.pins.iter().enumerate().map(place).collect()
+        self.pins.iter().enumerate().filter_map(place).collect()
     }
 
     pub fn insert_tile(&mut self, id: TileId, tile: impl Into<Arc<TileData>>) {
@@ -410,7 +445,7 @@ impl Map {
         if !self.ground.has_vectors() {
             return Vec::new();
         }
-        let mut wanted = wanted(camera, viewport, MAX_TILE_ZOOM);
+        let mut wanted = wanted(&camera.projection(viewport), MAX_TILE_ZOOM);
         wanted.retain(|id| !self.tiles.contains(id));
         wanted
     }
@@ -420,9 +455,10 @@ impl Map {
     /// Pass infinity as `seconds` to skip animations.
     pub fn frame(&mut self, camera: &Camera, viewport: Viewport, seconds: f32) -> (Frame, bool) {
         self.typesetter.make_room();
+        let projection = Arc::new(camera.projection(viewport));
         let tiles = if self.ground.has_vectors() {
-            let tiles = cover(&mut self.tiles, camera, viewport, MAX_TILE_ZOOM, |_| true);
-            let wanted = wanted(camera, viewport, MAX_TILE_ZOOM);
+            let tiles = cover(&mut self.tiles, &projection, MAX_TILE_ZOOM, |_| true);
+            let wanted = wanted(&projection, MAX_TILE_ZOOM);
             for id in &wanted {
                 // Overview tiles are not drawn, but would be loaded again right away if dropped.
                 self.tiles.promote(id);
@@ -433,25 +469,17 @@ impl Map {
             Vec::new()
         };
         let images = if self.ground.has_imagery() {
-            let usable = |image: &ImageTile| !image.is_empty();
-            let images = cover(&mut self.images, camera, viewport, MAX_IMAGE_ZOOM, usable);
-            let wanted = wanted(camera, viewport, MAX_IMAGE_ZOOM);
-            for id in &wanted {
-                self.images.promote(id);
-            }
-            let keep = wanted.len() + images.len();
-            while self.image_bytes > IMAGE_BUDGET && self.images.len() > keep {
-                match self.images.pop_lru() {
-                    Some((_, image)) => self.image_bytes -= image.pixels.len(),
-                    None => break,
-                }
-            }
-            images
+            self.imagery.cover(&projection)
+        } else {
+            Vec::new()
+        };
+        let shades = if self.shows_hills() {
+            self.shading.cover(&projection)
         } else {
             Vec::new()
         };
         let zoom = camera.zoom as f32;
-        let pins = self.placed_pins(camera, viewport);
+        let pins = self.placed_pins(&projection);
         let scene = Scene {
             tiles: &tiles,
             pins: &pins,
@@ -463,8 +491,13 @@ impl Map {
         let (instances, animating) = self.placer.place(&scene, &mut self.typesetter);
         let routes = self
             .route_painter
-            .draw(&self.routes, camera, viewport, &self.theme);
+            .draw(&self.routes, &projection, &self.theme);
         let mut paints = paints(&self.theme, zoom);
+        let raise = ((zoom - RAISE_FROM) / (RAISED_AT - RAISE_FROM)).clamp(0.0, 1.0);
+        if raise > 0.0 {
+            // Raised buildings are drawn on their own, above everything on the ground.
+            paints.retain(|(kind, _)| !matches!(kind, Kind::Building | Kind::BuildingEdge));
+        }
         if self.ground == Ground::Hybrid {
             // Over imagery only what cannot be seen on it is drawn.
             paints.retain(|(kind, _)| {
@@ -477,11 +510,21 @@ impl Map {
                 paint.color[3] *= HYBRID_ROADS;
             }
         }
+        let dark = if self.theme.dark { 0.75 } else { 1.0 };
         let frame = Frame {
             theme: Arc::clone(&self.theme),
             paints,
+            projection,
             tiles,
             images,
+            shades,
+            // Hills matter less in streets.
+            shade_opacity: dark * (1.0 - 0.6 * ((zoom - 14.0) / 3.0).clamp(0.0, 1.0)),
+            raise: if self.ground.has_vectors() {
+                raise
+            } else {
+                0.0
+            },
             routes,
             instances,
             atlas: self.atlas.clone(),
@@ -491,13 +534,64 @@ impl Map {
 
     #[cfg(test)]
     fn drawn_tiles(&mut self, camera: &Camera, viewport: Viewport) -> Vec<DrawnTile> {
-        cover(&mut self.tiles, camera, viewport, MAX_TILE_ZOOM, |_| true)
+        let projection = Arc::new(camera.projection(viewport));
+        cover(&mut self.tiles, &projection, MAX_TILE_ZOOM, |_| true)
+    }
+}
+
+/// Pictures laid over the ground, such as imagery or hill shading.
+struct ImageLayer {
+    images: LruCache<TileId, Arc<ImageTile>>,
+    /// Size of all pictures in memory.
+    bytes: usize,
+    /// The deepest zoom level the service has.
+    deepest: u8,
+}
+
+impl ImageLayer {
+    fn new(deepest: u8) -> Self {
+        Self {
+            images: LruCache::unbounded(),
+            bytes: 0,
+            deepest,
+        }
+    }
+
+    fn insert(&mut self, id: TileId, image: Arc<ImageTile>) {
+        self.bytes += image.pixels.len();
+        if let Some(replaced) = self.images.put(id, image) {
+            self.bytes -= replaced.pixels.len();
+        }
+    }
+
+    fn missing(&self, projection: &Projection) -> Vec<TileId> {
+        let mut wanted = wanted(projection, self.deepest);
+        wanted.retain(|id| !self.images.contains(id));
+        wanted
+    }
+
+    /// The pictures to draw, using coarser ones where some are missing.
+    fn cover(&mut self, projection: &Arc<Projection>) -> Vec<DrawnTile<ImageTile>> {
+        let usable = |image: &ImageTile| !image.is_empty();
+        let drawn = cover(&mut self.images, projection, self.deepest, usable);
+        let wanted = wanted(projection, self.deepest);
+        for id in &wanted {
+            self.images.promote(id);
+        }
+        let keep = wanted.len() + drawn.len();
+        while self.bytes > IMAGE_BUDGET && self.images.len() > keep {
+            match self.images.pop_lru() {
+                Some((_, image)) => self.bytes -= image.pixels.len(),
+                None => break,
+            }
+        }
+        drawn
     }
 }
 
 /// Every tile that is useful for this view, most important first.
-fn wanted(camera: &Camera, viewport: Viewport, deepest: u8) -> Vec<TileId> {
-    let visible = camera.visible_tiles(viewport, deepest);
+fn wanted(projection: &Projection, deepest: u8) -> Vec<TileId> {
+    let visible = projection.visible_tiles(deepest);
     // Coarser tiles fill the gaps while zooming out or moving quickly.
     let overview = visible.iter().filter_map(|tile| {
         let id = tile.id;
@@ -515,17 +609,16 @@ fn wanted(camera: &Camera, viewport: Viewport, deepest: u8) -> Vec<TileId> {
 /// The loaded tiles that cover the view, using finer or coarser ones where tiles are missing.
 fn cover<T>(
     loaded: &mut LruCache<TileId, Arc<T>>,
-    camera: &Camera,
-    viewport: Viewport,
+    projection: &Arc<Projection>,
     deepest: u8,
     usable: impl Fn(&T) -> bool,
 ) -> Vec<DrawnTile<T>> {
     const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     let mut drawn = Vec::new();
-    for tile in camera.visible_tiles(viewport, deepest) {
+    for tile in projection.visible_tiles(deepest) {
         let mut add = |id: TileId, data: Arc<T>, clip| {
             let tile = UnwrappedTile { id, ..tile };
-            drawn.push(DrawnTile::new(tile, data, clip, camera, viewport));
+            drawn.push(DrawnTile::new(tile, data, clip, projection));
         };
         let mut get = |id: &TileId| loaded.get(id).filter(|data| usable(data)).cloned();
         if let Some(data) = get(&tile.id) {
@@ -579,6 +672,7 @@ mod tests {
             )],
         };
         TileData::new(
+            14,
             &VectorTile {
                 layers: vec![layer],
             },
@@ -651,13 +745,17 @@ mod tests {
     fn projecting_a_tile_can_be_undone() {
         let mut camera = Camera::new(LonLat::new(13.4, 52.5), 12.3);
         camera.bearing = 0.7;
-        let tile = camera.visible_tiles(VIEW, 14)[0];
+        camera.pitch = 0.6;
+        let projection = Arc::new(camera.projection(VIEW));
+        let tile = projection.visible_tiles(14)[0];
         let data = Arc::new(city("Any"));
-        let drawn = DrawnTile::new(tile, data, [0.0, 0.0, 1.0, 1.0], &camera, VIEW);
-        let at = drawn.project([0.25, 0.75]);
-        let back = drawn.unproject(at);
-        assert!((back[0] - 0.25).abs() < 1e-4 && (back[1] - 0.75).abs() < 1e-4);
-        let expected = camera.world_to_screen(drawn.to_world([0.25, 0.75]), VIEW);
+        let drawn = DrawnTile::new(tile, data, [0.0, 0.0, 1.0, 1.0], &projection);
+        let at = drawn.project([0.25, 0.75]).unwrap();
+        let back = drawn.unproject(at).unwrap();
+        assert!((back[0] - 0.25).abs() < 1e-3 && (back[1] - 0.75).abs() < 1e-3);
+        let expected = camera
+            .world_to_screen(drawn.to_world([0.25, 0.75]), VIEW)
+            .unwrap();
         assert!((expected.as_vec2() - at).length() < 0.01);
     }
 
@@ -689,6 +787,48 @@ mod tests {
         map.frame(&camera, VIEW, f32::INFINITY);
         assert_eq!(map.hit(x, y - 20.0), Some(Hit::Pin(1)));
         assert_eq!(map.hit(x, y + 5.0), Some(Hit::Pin(0)));
+    }
+
+    #[test]
+    fn buildings_rise_when_zoomed_in() {
+        let mut map = Map::new(Theme::daylight());
+        let camera = |zoom| Camera::new(LonLat::new(13.4, 52.5), zoom);
+        let has_flat_buildings =
+            |frame: &Frame| frame.paints.iter().any(|(kind, _)| *kind == Kind::Building);
+        let (frame, _) = map.frame(&camera(14.5), VIEW, f32::INFINITY);
+        assert!(frame.raise == 0.0 && has_flat_buildings(&frame));
+        let (frame, _) = map.frame(&camera(15.5), VIEW, f32::INFINITY);
+        assert!((frame.raise - 0.5).abs() < 1e-6 && !has_flat_buildings(&frame));
+    }
+
+    #[test]
+    fn hills_are_shaded_on_the_map_only() {
+        let camera = Camera::new(LonLat::new(10.0, 46.5), 13.0);
+        let mut map = Map::new(Theme::daylight());
+        assert!(map.missing_shades(&camera, VIEW).is_empty());
+        map.set_hill_shading(true);
+        let missing = map.missing_shades(&camera, VIEW);
+        assert!(!missing.is_empty() && missing.iter().all(|id| id.z <= 12));
+        map.insert_shade(missing[0], ImageTile::new(1, 1, vec![0, 0, 0, 90]));
+        let (frame, _) = map.frame(&camera, VIEW, f32::INFINITY);
+        assert!(!frame.shades.is_empty());
+        map.set_ground(Ground::Hybrid);
+        assert!(map.missing_shades(&camera, VIEW).is_empty());
+    }
+
+    #[test]
+    fn the_hidden_side_of_the_globe_has_no_pins() {
+        let mut map = Map::new(Theme::daylight());
+        let camera = Camera::new(LonLat::new(0.0, 0.0), 2.0);
+        let pin = |lon| Pin {
+            position: LonLat::new(lon, 0.0).to_world(),
+            label: None,
+            selected: false,
+            tint: None,
+        };
+        map.set_pins(vec![pin(10.0), pin(180.0)]);
+        let pins = map.placed_pins(&camera.projection(VIEW));
+        assert_eq!(pins.iter().map(|pin| pin.index).collect::<Vec<_>>(), [0]);
     }
 
     #[test]

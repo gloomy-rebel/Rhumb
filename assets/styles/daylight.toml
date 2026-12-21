@@ -5,6 +5,8 @@ panel_opacity = 0.7
 
 [colors]
 land = "#f6f4ef"
+# Around the globe when zoomed out.
+sky = "#d3e0ec"
 water = "#a9d6f2"
 water_line = "#8cc4e8"
 wood = "#c3e4ba"

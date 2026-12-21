@@ -7,14 +7,16 @@ panel_opacity = 0.68
 
 [colors]
 land = "#20251f"
-water = "#0f3350"
+# Around the globe when zoomed out.
+sky = "#04060a"
+water = "#0c1d33"
 water_line = "#1d4c70"
 wood = "#1c3330"
 grass = "#1f332f"
 protected = "#1d3331"
 farmland = "#1e232b"
 sand = "#2d2c2a"
-ice = "#2c3442"
+ice = "#c9d1da"
 wetland = "#1b3238"
 residential = "#1d212d"
 commercial = "#25232d"

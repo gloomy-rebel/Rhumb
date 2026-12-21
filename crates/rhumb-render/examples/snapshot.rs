@@ -1,6 +1,6 @@
 //! Draws a view of the map to a PNG file without opening a window.
 //!
-//! `cargo run -p rhumb-render --example snapshot -- out.png 13.4 52.52 12 [bearing] [style]`
+//! `cargo run -p rhumb-render --example snapshot -- out.png 13.4 52.52 12 [bearing] [style] [tilt]`
 //!
 //! Set `RHUMB_TIMING=1` to also measure how long frames take while the map moves.
 
@@ -18,12 +18,15 @@ const SCALE: u32 = 2;
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, lon, lat, zoom, rest @ ..] = args.as_slice() else {
-        bail!("expected: out.png longitude latitude zoom [bearing] [style]");
+        bail!("expected: out.png longitude latitude zoom [bearing] [style] [tilt]");
     };
     let mut camera = Camera::new(LonLat::new(lon.parse()?, lat.parse()?), zoom.parse()?);
     let viewport = Viewport::new(f64::from(WIDTH), f64::from(HEIGHT));
     if let Some(bearing) = rest.first() {
         camera.bearing = bearing.parse::<f64>()?.to_radians();
+    }
+    if let Some(tilt) = rest.get(2) {
+        camera.pitch = tilt.parse::<f64>()?.to_radians();
     }
     camera.constrain(viewport);
     let theme = match rest.get(1).map(String::as_str) {
@@ -44,7 +47,7 @@ async fn main() -> Result<()> {
     let source = Source::new(config, Some(cache))?;
     let runtime = tokio::runtime::Handle::current();
     let (loader, mut finished) =
-        TileLoader::new(runtime, source, |_, tile| TileData::new(tile, "en"));
+        TileLoader::new(runtime, source, |id, tile| TileData::new(id.z, tile, "en"));
     let mut map = Map::new(theme);
     let started = Instant::now();
     loop {
@@ -83,7 +86,7 @@ async fn main() -> Result<()> {
         })
         .await?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = Renderer::new(&device, format);
+    let mut renderer = Renderer::new(&device, &queue, format);
     let size = wgpu::Extent3d {
         width: WIDTH * SCALE,
         height: HEIGHT * SCALE,
