@@ -260,6 +260,7 @@ form, for shading hills.
 `route_service` is a [Valhalla](https://github.com/valhalla/valhalla) server, and
 `transit_service` a [MOTIS](https://github.com/motis-project/motis) server.
 An empty address (`""`) turns a service off.
+Entries that cannot be understood are named in the window, and the others still apply.
 `language` sets the language of the interface, search, directions and map names. Place
 types, such as *Café*, come from OpenStreetMap and stay in English.
 
@@ -271,7 +272,8 @@ it; for many journeys a day, use a MOTIS server of your own.
 
 Rhumb has no server of its own. Your favourites, collections and notes stay in
 `library.sqlite3` on your computer, and leave it only in files you export. Downloaded areas
-are kept in `offline.sqlite3` beside it. These services receive a request when they are
+are kept in `offline.sqlite3` beside it. [Files](docs/FILES.md) describes what they contain and
+how to back them up. These services receive a request when they are
 needed:
 
 | Service | When | What it is sent |

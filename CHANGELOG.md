@@ -4,6 +4,34 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - Unreleased
+
+### Added
+
+- [Files](docs/FILES.md) describes the settings and the files Rhumb keeps. Their formats are
+  fixed from 1.0.0 on.
+
+### Changed
+
+- `offline.sqlite3` carries the number of its format, and one made by a newer version is left
+  alone.
+
+### Fixed
+
+- Rhumb says so in the window when favourites, downloaded areas or settings cannot be opened
+  or saved. Until now, places could be lost without a word.
+- One wrong entry in `settings.toml` no longer resets all the others, which could turn
+  services back on. A service whose address cannot be read stays off.
+- Settings of newer versions are kept when an older one saves the file, and the file
+  survives a power failure while it is saved.
+- An upgrade of the library happens completely or not at all.
+- A damaged cache is started afresh instead of being left unused, and no longer hides
+  downloaded areas.
+- Damaged map tiles could fill the memory, and pictures too large for the graphics card could
+  stop Rhumb.
+- The panel shows the progress of a download, and *Stop*, as soon as it begins.
+- The panels come back if the directions are closed while a picture of a route is taken.
+
 ## [0.9.0] - Unreleased
 
 ### Added
