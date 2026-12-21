@@ -414,8 +414,15 @@ impl Projection {
                         width * f64::from(column) / 4.0,
                         height * f64::from(row) / 4.0,
                     );
-                    self.unproject(point)
-                        .is_some_and(|world| contains(tile, world))
+                    self.unproject(point).is_some_and(|world| {
+                        // On the whole globe every copy of the world is the same; while it
+                        // is partly flat, only the copy in view counts.
+                        if self.globe >= 1.0 {
+                            contains(tile, world)
+                        } else {
+                            contains_unwrapped(tile, world)
+                        }
+                    })
                 })
             });
             largest = f64::MAX;
@@ -444,6 +451,13 @@ fn contains(tile: UnwrappedTile, world: World) -> bool {
     let (origin, size) = (tile.origin(), tile.size());
     let x = world.x - (world.x - origin.x).div_euclid(1.0);
     (origin.x..=origin.x + size).contains(&x) && (origin.y..=origin.y + size).contains(&world.y)
+}
+
+/// Whether a point lies in this copy of a tile.
+fn contains_unwrapped(tile: UnwrappedTile, world: World) -> bool {
+    let (origin, size) = (tile.origin(), tile.size());
+    (origin.x..=origin.x + size).contains(&world.x)
+        && (origin.y..=origin.y + size).contains(&world.y)
 }
 
 /// The direction from the centre of the earth to a point of the world.
@@ -531,6 +545,25 @@ mod tests {
             after.project(place).unwrap(),
         );
         assert!(a.distance(b) < 0.01, "{a} {b}");
+    }
+
+    #[test]
+    fn a_partly_flat_globe_asks_for_coarse_tiles_only() {
+        for zoom in [5.1, 5.4, 5.7] {
+            let camera = Camera::new(LonLat::new(-115.776, 22.4466), zoom);
+            for viewport in [
+                VIEW,
+                Viewport::new(1180.0, 780.0),
+                Viewport::new(1728.0, 1080.0),
+            ] {
+                let tiles = camera.projection(viewport).visible_tiles(14);
+                assert!(!tiles.is_empty());
+                assert!(
+                    tiles.iter().all(|tile| tile.id.z <= 7),
+                    "zoom {zoom}: {tiles:?}"
+                );
+            }
+        }
     }
 
     #[test]
