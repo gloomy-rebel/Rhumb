@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.0-6a4bc4" alt="Version 0.7.0">
+  <img src="https://img.shields.io/badge/version-0.8.0-6a4bc4" alt="Version 0.8.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -43,8 +43,8 @@ Rhumb draws, it is simply a straight line.
 - **Private.** No account and no tracking. Searches are only sent when you press Enter, and
   every service can be replaced or turned off. See [Privacy](#privacy).
 - **The same everywhere.** One design on Windows, Linux and macOS.
-- **Remembers where you have been.** Places you have looked at are kept on disk and open
-  without a connection.
+- **Works offline.** Download an area to see its map and search it without a network.
+  Places you have looked at are kept on disk as well.
 
 <p align="center">
   <img src="docs/images/midnight.png" width="425" alt="Paris in the Midnight style">
@@ -82,9 +82,9 @@ Rhumb draws, it is simply a straight line.
 
 ## Status
 
-Rhumb is young. Version 0.7 is a map to explore and search, from above, in 3D or as a globe,
-that finds the way, also by public transport, and keeps the places you save. Offline areas
-are next:
+Rhumb is young. Version 0.8 is a map to explore and search, from above, in 3D or as a globe,
+also without a network, that finds the way, also by public transport, and keeps the places
+you save. Current location and installers are next:
 
 | Version | Brings |
 |---|---|
@@ -94,8 +94,9 @@ are next:
 | 0.4 | Public transport |
 | 0.5 | Favourites and collections |
 | 0.6 | Satellite and hybrid views |
-| **0.7** | Tilt, buildings in 3D, shaded hills and a globe |
-| 0.8 and 0.9 | Offline areas, current location, installers |
+| 0.7 | Tilt, buildings in 3D, shaded hills and a globe |
+| **0.8** | Offline maps and offline search |
+| 0.9 | Current location, installers, translations |
 
 The [project plan](PLAN.md) has the details.
 
@@ -163,6 +164,7 @@ The first build takes a few minutes. The app ends up in `target/release`.
 | Save a place | *Save* or *Add to* on its card | |
 | See saved places | Click the search bar, or a coloured dot on the map | |
 | Import or export places | *Import* in the search bar's list, or *Export as* in a collection | |
+| Download an area | *Download* under *Offline maps* in the search bar's list, then frame the area | `Esc` to cancel |
 | Set a start, destination or stop | Click the map while the field is active, or right-click | |
 | Choose another route | Click it on the map or in the list | |
 | Move | Drag | Arrow keys |
@@ -226,12 +228,13 @@ it; for many journeys a day, use a MOTIS server of your own.
 ## Privacy
 
 Rhumb has no server of its own. Your favourites, collections and notes stay in
-`library.sqlite3` on your computer, and leave it only in files you export. These services
-receive a request when they are needed:
+`library.sqlite3` on your computer, and leave it only in files you export. Downloaded areas
+are kept in `offline.sqlite3` beside it. These services receive a request when they are
+needed:
 
 | Service | When | What it is sent |
 |---|---|---|
-| OpenFreeMap | The map moves to a new area | The tiles in view |
+| OpenFreeMap | The map moves to a new area, or you download one | The tiles in view, or those of the area |
 | EOX | The map moves in the Satellite or Hybrid style | The tiles in view |
 | Mapterhorn | The map moves in the other styles | The tiles in view |
 | Photon | You search, click a place, drop a pin or enter coordinates | The text and the area, or the position |

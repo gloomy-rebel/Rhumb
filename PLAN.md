@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-20; 0.1.0 to 0.7.0 built, waiting for CI on all systems |
+| **Status** | Approved 2026-12-20; 0.1.0 to 0.8.0 built, waiting for CI on all systems |
 | **Name** | Rhumb (a *rhumb line* is a course of constant compass bearing) |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0, starting at 0.1.0 |

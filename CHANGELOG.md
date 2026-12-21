@@ -4,6 +4,17 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - Unreleased
+
+### Added
+
+- Offline maps. Frame an area and download it, and its map and names keep working without
+  a network. Each download stays within OpenFreeMap's limits of 3,000 tiles and 50 MB, and
+  an area that needs more can be resumed for the rest.
+- Searches that cannot reach the search service look in downloaded areas instead.
+- Downloaded areas are named after their largest town, listed with their size, and kept up
+  to date as the map is used online.
+
 ## [0.7.0] - Unreleased
 
 ### Added
