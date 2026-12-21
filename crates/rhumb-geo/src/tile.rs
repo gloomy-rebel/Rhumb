@@ -27,6 +27,35 @@ impl TileId {
         ]
     }
 
+    /// Every tile from level 0 to `deepest` that shows part of the area between two opposite
+    /// corners, coarsest first. Corners may lie in a neighbouring copy of the world.
+    pub fn covering(a: World, b: World, deepest: u8) -> Vec<Self> {
+        let mut found = Vec::new();
+        for z in 0..=deepest {
+            let ([first, last], [top, bottom]) = span(a, b, z);
+            let count = 1i64 << z;
+            let mut columns: Vec<u32> =
+                (first..=last).map(|x| x.rem_euclid(count) as u32).collect();
+            columns.sort_unstable();
+            for y in top..=bottom {
+                for &x in &columns {
+                    found.push(Self::new(z, x, y as u32));
+                }
+            }
+        }
+        found
+    }
+
+    /// How many tiles [`TileId::covering`] would list, without listing them.
+    pub fn count_covering(a: World, b: World, deepest: u8) -> u64 {
+        (0..=deepest)
+            .map(|z| {
+                let ([first, last], [top, bottom]) = span(a, b, z);
+                ((last - first + 1) * (bottom - top + 1)) as u64
+            })
+            .sum()
+    }
+
     /// Where this tile lies inside `ancestor`, as `(x, y, size)` fractions of the ancestor.
     pub fn within(self, ancestor: Self) -> Option<(f64, f64, f64)> {
         let levels = self.z.checked_sub(ancestor.z)?;
@@ -37,6 +66,19 @@ impl TileId {
         let offset = |child: u32, parent: u32| f64::from(child - (parent << levels)) * size;
         Some((offset(self.x, ancestor.x), offset(self.y, ancestor.y), size))
     }
+}
+
+/// The first and last column and row of the tiles at level `z` between two corners.
+/// Columns may lie in a neighbouring copy of the world; rows are clamped to the world.
+fn span(a: World, b: World, z: u8) -> ([i64; 2], [i64; 2]) {
+    let count = 1i64 << z;
+    let tiles = count as f64;
+    let column = |x: f64| (x * tiles).floor() as i64;
+    let row = |y: f64| ((y * tiles).floor() as i64).clamp(0, count - 1);
+    let first = column(a.x.min(b.x));
+    // An area wider than the world covers every column once.
+    let last = column(a.x.max(b.x)).min(first + count - 1);
+    ([first, last], [row(a.y.min(b.y)), row(a.y.max(b.y))])
 }
 
 /// A tile together with the copy of the world it is drawn in.
@@ -68,6 +110,42 @@ impl UnwrappedTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_area_is_covered_at_every_level() {
+        let tiles = TileId::covering(World::new(0.26, 0.26), World::new(0.24, 0.24), 3);
+        assert_eq!(
+            tiles,
+            [
+                TileId::new(0, 0, 0),
+                TileId::new(1, 0, 0),
+                TileId::new(2, 0, 0),
+                TileId::new(2, 1, 0),
+                TileId::new(2, 0, 1),
+                TileId::new(2, 1, 1),
+                TileId::new(3, 1, 1),
+                TileId::new(3, 2, 1),
+                TileId::new(3, 1, 2),
+                TileId::new(3, 2, 2),
+            ]
+        );
+        // Across the date line, the columns on both sides are used.
+        let tiles = TileId::covering(World::new(-0.01, 0.5), World::new(0.01, 0.5), 2);
+        let deepest: Vec<_> = tiles.iter().filter(|tile| tile.z == 2).collect();
+        assert_eq!(deepest, [&TileId::new(2, 0, 2), &TileId::new(2, 3, 2)]);
+
+        for (a, b) in [
+            (World::new(0.26, 0.26), World::new(0.24, 0.24)),
+            (World::new(-0.01, 0.5), World::new(0.01, 0.5)),
+            (World::new(-2.0, -1.0), World::new(3.0, 2.0)),
+        ] {
+            let listed = TileId::covering(a, b, 6).len() as u64;
+            assert_eq!(TileId::count_covering(a, b, 6), listed);
+        }
+        // The whole world, counted without being listed.
+        let world = TileId::count_covering(World::new(0.0, 0.0), World::new(1.0, 1.0), 14);
+        assert_eq!(world, (0..=14).map(|z| 1u64 << (2 * z)).sum::<u64>());
+    }
 
     #[test]
     fn children_know_their_parent() {
