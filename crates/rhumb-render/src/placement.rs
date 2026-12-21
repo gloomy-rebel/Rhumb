@@ -70,6 +70,7 @@ pub(crate) struct PlacedPin {
     pub tip: Vec2,
     pub label: Option<Arc<str>>,
     pub selected: bool,
+    pub tint: Option<Color>,
 }
 
 #[derive(Default)]
@@ -224,7 +225,8 @@ impl Placer {
             let area = Rect::around(pin.tip, size + Vec2::splat(4.0));
             self.grid.add(area);
             self.targets.push((area, Target::Pin(pin.index)));
-            let [fill, border] = [c.pin, c.poi_icon].map(|color| color.with_alpha(1.0));
+            let fill = pin.tint.unwrap_or(c.pin);
+            let [fill, border] = [fill, c.poi_icon].map(|color| color.with_alpha(1.0));
             out.push(Instance::pill(pin.tip, size, fill, border, 2.5));
         }
         for pin in scene.pins.iter().filter(|pin| pin.selected) {
@@ -236,7 +238,7 @@ impl Placer {
             if let Some(slot) = type_.icon("pin", artwork) {
                 let scale = PIN_HEIGHT / RASTER_SIZE;
                 let size = Vec2::new(slot.width as f32, slot.height as f32) * scale;
-                for (color, grow) in [(c.poi_icon, 2.0), (c.pin, 0.0)] {
+                for (color, grow) in [(c.poi_icon, 2.0), (pin.tint.unwrap_or(c.pin), 0.0)] {
                     let color = color.with_alpha(1.0);
                     let offset = -size / 2.0;
                     out.push(Instance::shape(

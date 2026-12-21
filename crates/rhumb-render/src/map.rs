@@ -7,7 +7,7 @@ use crate::placement::{Instance, PlacedPin, Placer, Scene, Target};
 use crate::route::{RouteLine, RoutePainter, RouteVertex};
 use crate::style::{Kind, Paint, paints};
 use crate::text::Typesetter;
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 use glam::Vec2;
 use lru::LruCache;
 use rhumb_geo::{Camera, TileId, UnwrappedTile, Viewport, World};
@@ -47,6 +47,8 @@ pub struct Pin {
     /// Shown below the pin when it is selected.
     pub label: Option<Arc<str>>,
     pub selected: bool,
+    /// Its own colour, such as that of a collection, instead of the theme's.
+    pub tint: Option<[u8; 3]>,
 }
 
 /// A place whose name is on the map.
@@ -279,6 +281,9 @@ impl Map {
                 tip: camera.world_to_screen(nearest, viewport).as_vec2(),
                 label: pin.label.clone(),
                 selected: pin.selected,
+                tint: pin
+                    .tint
+                    .map(|rgb| Color(rgb.map(|channel| f32::from(channel) / 255.0))),
             }
         };
         self.pins.iter().enumerate().map(place).collect()
@@ -493,6 +498,7 @@ mod tests {
             position: middle,
             label: None,
             selected,
+            tint: None,
         };
         map.set_pins(vec![pin(false), pin(true)]);
         map.frame(&camera, VIEW, f32::INFINITY);
