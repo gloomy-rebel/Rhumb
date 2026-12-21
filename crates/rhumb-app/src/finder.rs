@@ -269,10 +269,10 @@ fn address_near(position: LonLat, found: &[Place]) -> rhumb_services::Address {
 
 fn explain(error: &Error) -> String {
     match error {
-        Error::Disabled => "Online search is turned off in the settings.",
-        Error::Busy => "The search service is busy. Try again in a moment.",
-        Error::Network(_) => "The search service can't be reached.",
-        _ => "The search service sent an answer Rhumb can't read.",
+        Error::Disabled => tr!("search-off"),
+        Error::Busy => tr!("search-busy"),
+        Error::Network(_) => tr!("search-unreachable"),
+        _ => tr!("search-unreadable"),
     }
     .to_owned()
 }
@@ -531,7 +531,7 @@ impl App {
             return self.stop_at(position);
         }
         self.leave_list();
-        let place = Place::at(position, "Dropped pin", "Dropped pin");
+        let place = Place::at(position, tr!("dropped-pin"), tr!("dropped-pin"));
         self.open(place, Some(Origin::Position), false)
     }
 
@@ -567,7 +567,7 @@ impl App {
             return items;
         }
         if let Some(position) = parse_position(query, self.camera.centre.to_lon_lat()) {
-            let place = Place::at(position, position.to_degrees_text(), "Coordinates");
+            let place = Place::at(position, position.to_degrees_text(), tr!("coordinates"));
             add(Origin::Position, place);
         }
         let wanted = query.to_lowercase();
@@ -651,7 +651,7 @@ impl App {
     fn found(&mut self, result: Result<Vec<Place>, String>) -> Task<AppMessage> {
         let places = match result {
             Ok(places) if places.is_empty() => {
-                self.finder.list = List::Problem("No places found.".to_owned());
+                self.finder.list = List::Problem(tr!("no-places").to_owned());
                 return Task::none();
             }
             Ok(places) => places,
@@ -775,7 +775,13 @@ impl App {
             card.facts = Lookup::Missing;
         }
         // Addresses and streets have no article, and others of that name would be misleading.
-        let plain = ["Address", "Street", "Path", "Dropped pin", "Coordinates"];
+        let plain = [
+            "Address",
+            "Street",
+            "Path",
+            tr!("dropped-pin"),
+            tr!("coordinates"),
+        ];
         if plain.contains(&&*place.kind) {
             card.article = Lookup::Missing;
         } else {

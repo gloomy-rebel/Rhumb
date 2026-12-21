@@ -69,7 +69,7 @@ impl App {
                 .into()
         };
         let field: Element<_> = if finder.is_open {
-            text_input("Search for a place or address", &finder.query)
+            text_input(tr!("search-placeholder"), &finder.query)
                 .id(FIELD)
                 .size(14)
                 .padding([6, 2])
@@ -79,7 +79,7 @@ impl App {
                 .into()
         } else {
             let (label, color) = if finder.query.is_empty() {
-                ("Search for a place or address", tokens.muted)
+                (tr!("search-placeholder"), tokens.muted)
             } else {
                 (finder.query.as_str(), tokens.text)
             };
@@ -97,14 +97,14 @@ impl App {
             let key = if cfg!(target_os = "macos") {
                 "⌘K"
             } else {
-                "Ctrl K"
+                tr!("search-shortcut")
             };
             let open = directions::Message::Open.into();
             row![
                 text(key).size(11).color(tokens.muted),
                 tip(
                     icon_button(Icon::Directions, 32.0, tokens, open),
-                    "Directions",
+                    tr!("directions"),
                     tooltip::Position::Bottom,
                 ),
             ]
@@ -159,7 +159,7 @@ impl App {
             _ if place.name == place.kind => place.address.city.clone(),
             "" => place.kind.clone(),
             city if city == place.name => place.kind.clone(),
-            city => format!("{} in {city}", place.kind),
+            city => tr!("kind-in-city", kind = place.kind.as_str(), city = city),
         };
         if !subtitle.is_empty() {
             title = title.push(text(subtitle).size(13).color(tokens.muted));
@@ -178,11 +178,11 @@ impl App {
                 sections = sections.push(container(departures).padding([6, 5]));
             }
             Lookup::Pending => {
-                let pending = note("Looking up departures…", tokens);
+                let pending = note(tr!("looking-up-departures"), tokens);
                 sections = sections.push(container(pending).padding([6, 5]));
             }
             Lookup::Failed => {
-                let failed = note("Departures can't be loaded right now.", tokens);
+                let failed = note(tr!("departures-failed"), tokens);
                 sections = sections.push(container(failed).padding([6, 5]));
             }
             Lookup::Missing => {}
@@ -203,8 +203,8 @@ impl App {
             rows = rows.push(detail);
         }
         let status = match &card.facts {
-            Lookup::Pending => Some("Looking up details…"),
-            Lookup::Failed => Some("Opening hours and website can't be loaded right now."),
+            Lookup::Pending => Some(tr!("looking-up-details")),
+            Lookup::Failed => Some(tr!("details-failed")),
             Lookup::Missing | Lookup::Done(_) => None,
         };
         if let Some(status) = status {
@@ -220,7 +220,7 @@ impl App {
         let tokens = self.tokens();
         let copy = |icon, what: &'static str, shown: String, copied: String| {
             let is_copied = self.finder.copied == Some(what);
-            let hint = if is_copied { "Copied" } else { what };
+            let hint = if is_copied { tr!("copied") } else { what };
             let color = if is_copied {
                 tokens.accent
             } else {
@@ -240,7 +240,7 @@ impl App {
         if !lines.is_empty() {
             rows.push(copy(
                 Icon::Home,
-                "Address",
+                tr!("address"),
                 lines.join("\n"),
                 lines.join("\n"),
             ));
@@ -257,30 +257,40 @@ impl App {
                 rows.push(detail_row(
                     Icon::Globe,
                     shown.to_owned(),
-                    "Website".to_owned(),
+                    tr!("website").to_owned(),
                     tokens.muted,
                     tokens,
                     Message::OpenPage(website.clone()),
                 ));
             }
             if let Some(phone) = &facts.phone {
-                rows.push(copy(Icon::Phone, "Phone", phone.clone(), phone.clone()));
+                rows.push(copy(
+                    Icon::Phone,
+                    tr!("phone"),
+                    phone.clone(),
+                    phone.clone(),
+                ));
             }
         }
         let position = place.position.to_degrees_text();
-        rows.push(copy(Icon::Pin, "Coordinates", position.clone(), position));
+        rows.push(copy(
+            Icon::Pin,
+            tr!("coordinates"),
+            position.clone(),
+            position,
+        ));
         let code = plus_code(place.position);
-        rows.push(copy(Icon::Grid, "Plus Code", code.clone(), code));
+        rows.push(copy(Icon::Grid, tr!("plus-code"), code.clone(), code));
         rows.push(copy(
             Icon::Link,
-            "Link to share",
-            "Copy link".to_owned(),
+            tr!("link-to-share"),
+            tr!("copy-link").to_owned(),
             place.link(),
         ));
         rows.push(copy(
             Icon::Copy,
-            "For other map apps",
-            "Copy geo address".to_owned(),
+            tr!("for-other-apps"),
+            tr!("copy-geo").to_owned(),
             place.position.to_geo_uri(),
         ));
         rows
@@ -305,13 +315,16 @@ pub fn list_rows<'a>(
         }
         List::Suggestions(items) => {
             if query.trim().is_empty() {
-                let title = text("Recent").size(12).font(SEMIBOLD).color(tokens.muted);
+                let title = text(tr!("recent"))
+                    .size(12)
+                    .font(SEMIBOLD)
+                    .color(tokens.muted);
                 let mut heading = row![title, space().width(Fill)]
                     .align_y(Center)
                     .padding(Padding::default().left(9).right(2));
                 if let Some(clear) = clear {
                     let accent = tokens.accent;
-                    heading = heading.push(text_button("Clear", 12.0, accent, tokens, clear));
+                    heading = heading.push(text_button(tr!("clear"), 12.0, accent, tokens, clear));
                 }
                 rows = rows.push(heading);
             }
@@ -331,7 +344,7 @@ pub fn list_rows<'a>(
             }
             let query = query.trim();
             if !query.is_empty() {
-                let label = format!("Search for “{query}”");
+                let label = tr!("search-for", query = query);
                 let content = row![
                     Icon::Search.view(18.0, tokens.accent),
                     line(text(label).size(13).color(tokens.accent)),
@@ -347,7 +360,7 @@ pub fn list_rows<'a>(
                 ));
             }
         }
-        List::Searching => rows = rows.push(note("Searching…", tokens)),
+        List::Searching => rows = rows.push(note(tr!("searching"), tokens)),
         List::Problem(problem) => rows = rows.push(note(problem, tokens)),
         List::Results(places) => {
             for (index, place) in places.iter().enumerate() {
@@ -382,7 +395,7 @@ pub fn field_style(
 fn directions_button<'a>() -> Element<'a, AppMessage> {
     let content = row![
         Icon::Directions.view(17.0, Color::WHITE),
-        text("Directions")
+        text(tr!("directions"))
             .size(13)
             .font(SEMIBOLD)
             .color(Color::WHITE),
@@ -433,15 +446,13 @@ fn opening_hours<'a>(
     shows_week: bool,
     tokens: Tokens,
 ) -> Element<'a, AppMessage> {
-    let with = |start: &str, time: &Option<String>, link: &str| match time {
-        Some(time) => format!("{start} · {link} {time}"),
-        None => start.to_owned(),
-    };
     let (label, color) = match &hours.status {
-        Status::AlwaysOpen => ("Always open".to_owned(), tokens.positive),
-        Status::Open(until) => (with("Open", until, "closes"), tokens.positive),
-        Status::Closed(until) => (with("Closed", until, "opens"), tokens.negative),
-        Status::Unclear => ("Hours may vary".to_owned(), tokens.muted),
+        Status::AlwaysOpen => (tr!("always-open").to_owned(), tokens.positive),
+        Status::Open(Some(time)) => (tr!("open-until", time = time.as_str()), tokens.positive),
+        Status::Open(None) => (tr!("open").to_owned(), tokens.positive),
+        Status::Closed(Some(time)) => (tr!("closed-until", time = time.as_str()), tokens.negative),
+        Status::Closed(None) => (tr!("closed").to_owned(), tokens.negative),
+        Status::Unclear => (tr!("hours-vary").to_owned(), tokens.muted),
     };
     let arrow = if shows_week { Icon::Up } else { Icon::Down };
     let head = row![
@@ -475,9 +486,9 @@ fn summary(article: &Article, tokens: Tokens) -> Element<'_, AppMessage> {
             .style(|_, _| button::Style::default())
             .on_press(Message::OpenPage(page.to_owned()).into())
     };
-    let mut links = row![link("Wikipedia, CC BY-SA", &article.url)].spacing(14);
+    let mut links = row![link(tr!("wikipedia-licence"), &article.url)].spacing(14);
     if let Some(page) = &article.photo_page {
-        links = links.push(link("Photo credit", page));
+        links = links.push(link(tr!("photo-credit"), page));
     }
     column![
         text(&article.extract)

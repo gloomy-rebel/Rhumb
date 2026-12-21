@@ -50,6 +50,9 @@ pub struct Settings {
     pub reduce_motion: bool,
     /// How much larger than usual the interface is drawn, from 0.8 to 1.6.
     pub interface_size: f32,
+    /// A language code such as `de` for the interface, search and directions. Empty for
+    /// the language of the system.
+    pub language: String,
     pub directions: Preferences,
     pub view: View,
 }
@@ -120,12 +123,12 @@ impl MapStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Automatic => "Automatic",
-            Self::Daylight => "Daylight",
-            Self::Midnight => "Midnight",
-            Self::Quiet => "Quiet",
-            Self::Satellite => "Satellite",
-            Self::Hybrid => "Hybrid",
+            Self::Automatic => tr!("style-automatic"),
+            Self::Daylight => tr!("style-daylight"),
+            Self::Midnight => tr!("style-midnight"),
+            Self::Quiet => tr!("style-quiet"),
+            Self::Satellite => tr!("style-satellite"),
+            Self::Hybrid => tr!("style-hybrid"),
         }
     }
 }
@@ -178,6 +181,7 @@ impl Default for Settings {
             keep_recent: true,
             reduce_motion: false,
             interface_size: 1.0,
+            language: String::new(),
             directions: Preferences::default(),
             view: View::default(),
         }

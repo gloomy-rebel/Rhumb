@@ -182,10 +182,10 @@ impl Shelves {
     /// The name of what is shown.
     pub fn title(&self, shelf: Shelf) -> &str {
         match shelf {
-            Shelf::Favourites => "Favourites",
+            Shelf::Favourites => tr!("favourites"),
             Shelf::Collection(id) => self
                 .collection(id)
-                .map_or("Collection", |collection| &collection.name),
+                .map_or(tr!("collection"), |collection| &collection.name),
         }
     }
 }
@@ -201,16 +201,12 @@ fn file_name(name: &str, format: Format) -> String {
         })
         .collect();
     let safe = safe.trim().trim_matches('.');
-    let stem = if safe.is_empty() { "Places" } else { safe };
+    let stem = if safe.is_empty() {
+        tr!("places-file")
+    } else {
+        safe
+    };
     format!("{stem}.{}", format.extension())
-}
-
-/// How many things there are, in words.
-pub fn count(number: usize, one: &str, many: &str) -> String {
-    match number {
-        1 => format!("1 {one}"),
-        _ => format!("{number} {many}"),
-    }
 }
 
 /// The opposite corners of the area that holds all places.
@@ -272,7 +268,7 @@ impl App {
                 if let Some(place) = self.card_place() {
                     let library = &self.library;
                     let name = match &*place.address.city {
-                        "" => "New collection",
+                        "" => tr!("new-collection"),
                         city => city,
                     };
                     let created = library.store.create_collection(name, library.next_tint());
@@ -400,7 +396,7 @@ impl App {
             Message::Export(format) => task = self.export(format),
             Message::Exported(result) => {
                 self.library.notice = match result {
-                    Ok(Some(name)) => Notice::done(format!("Saved {name}.")),
+                    Ok(Some(name)) => Notice::done(tr!("saved", file = name)),
                     Ok(None) => None,
                     Err(problem) => Notice::problem(problem),
                 };
@@ -436,13 +432,13 @@ impl App {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(%error, "could not export");
-                self.library.notice = Notice::problem("The file could not be made.".to_owned());
+                self.library.notice = Notice::problem(tr!("file-not-made").to_owned());
                 return Task::none();
             }
         };
         let file = file_name(&name, format);
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title(format!("Export {name}"))
+            .set_title(tr!("export-title", name = name.as_str()))
             .set_file_name(file)
             .add_filter(format.label(), &[format.extension()]);
         Task::perform(
@@ -454,7 +450,7 @@ impl App {
                     Ok(()) => Ok(Some(handle.file_name())),
                     Err(error) => {
                         tracing::warn!(%error, "could not write a file");
-                        Err(format!("{} could not be saved.", handle.file_name()))
+                        Err(tr!("not-saved", file = handle.file_name()))
                     }
                 }
             },
@@ -472,7 +468,7 @@ impl App {
             }
         };
         if imported.places.is_empty() {
-            self.library.notice = Notice::problem(format!("{file} holds no places."));
+            self.library.notice = Notice::problem(tr!("no-places-in-file", file = file.as_str()));
             return Task::none();
         }
         let stem = file.rsplit_once('.').map_or(&*file, |(stem, _)| stem);
@@ -482,22 +478,17 @@ impl App {
             self.library.store.add_imported(&imported, tint).map(Some),
             "import places",
         ) else {
-            self.library.notice = Notice::problem(format!("{file} could not be imported."));
+            self.library.notice = Notice::problem(tr!("not-imported", file = file.as_str()));
             return Task::none();
         };
-        let mut text = format!(
-            "Added {} from {file}.",
-            count(imported.places.len(), "place", "places")
+        let mut text = tr!(
+            "imported",
+            count = imported.places.len(),
+            file = file.as_str()
         );
         if imported.skipped > 0 {
-            let left_out = count(
-                imported.skipped,
-                "line, area or track",
-                "lines, areas or tracks",
-            );
-            text.push_str(&format!(
-                " Rhumb keeps places only, so {left_out} were left out."
-            ));
+            text.push(' ');
+            text.push_str(&tr!("imported-skipped", count = imported.skipped));
         }
         self.library.refresh();
         let task = self.shelve(Message::Show(Shelf::Collection(id)));
@@ -509,8 +500,8 @@ impl App {
 /// Asks for a file and reads the places in it.
 fn import() -> Task<AppMessage> {
     let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Import places")
-        .add_filter("GPX or GeoJSON", &["gpx", "geojson", "json"]);
+        .set_title(tr!("import-places"))
+        .add_filter(tr!("gpx-or-geojson"), &["gpx", "geojson", "json"]);
     Task::perform(
         async move {
             let Some(handle) = dialog.pick_file().await else {
@@ -519,14 +510,18 @@ fn import() -> Task<AppMessage> {
             let name = handle.file_name();
             let size = std::fs::metadata(handle.path()).map_or(0, |metadata| metadata.len());
             if size > MAX_FILE {
-                return Err(format!("{name} is too large to import."));
+                return Err(tr!("too-large", file = name.as_str()));
             }
             let content = handle.read().await;
             match rhumb_store::import(&content) {
                 Ok(imported) => Ok(Some((name, imported))),
                 Err(error) => {
                     tracing::warn!(%error, "could not import");
-                    Err(format!("{name} can't be read. {}", explain(&error)))
+                    Err(format!(
+                        "{} {}",
+                        tr!("unreadable-file", file = name.as_str()),
+                        explain(&error)
+                    ))
                 }
             }
         },
@@ -536,8 +531,8 @@ fn import() -> Task<AppMessage> {
 
 fn explain(error: &rhumb_store::Error) -> &'static str {
     match error {
-        rhumb_store::Error::UnknownFormat => "Rhumb reads GPX and GeoJSON files.",
-        _ => "It may be damaged.",
+        rhumb_store::Error::UnknownFormat => tr!("reads-gpx"),
+        _ => tr!("may-be-damaged"),
     }
 }
 
@@ -563,8 +558,8 @@ mod tests {
 
     #[test]
     fn numbers_take_the_right_word() {
-        assert_eq!(count(1, "place", "places"), "1 place");
-        assert_eq!(count(0, "place", "places"), "0 places");
-        assert_eq!(count(12, "place", "places"), "12 places");
+        assert_eq!(tr!("places", count = 1), "1 place");
+        assert_eq!(tr!("places", count = 0), "0 places");
+        assert_eq!(tr!("places", count = 12), "12 places");
     }
 }

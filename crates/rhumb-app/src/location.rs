@@ -137,20 +137,21 @@ impl App {
         let tokens = self.tokens();
         let problem = match self.location.as_ref()?.status {
             Status::Denied => {
-                "Rhumb isn't allowed to know where you are. \
-                 You can allow it in the system's privacy settings."
+                tr!("location-denied")
             }
             Status::Off => {
-                "Location Services are turned off. \
-                 You can turn them on in the system's privacy settings."
+                tr!("location-off")
             }
-            Status::Unavailable => "Your location can't be found on this computer.",
+            Status::Unavailable => tr!("location-unavailable"),
             Status::Waiting | Status::Found(_) => return None,
         };
         let content = row![
             Icon::Info.view(17.0, tokens.negative),
             column![
-                text("Location").size(13).font(SEMIBOLD).color(tokens.text),
+                text(tr!("location"))
+                    .size(13)
+                    .font(SEMIBOLD)
+                    .color(tokens.text),
                 text(problem).size(12.5).color(tokens.text),
             ]
             .spacing(2)

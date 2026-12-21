@@ -2,7 +2,7 @@
 
 use crate::app::{App, Message as AppMessage};
 use crate::finder_view::{BAR, INSET, field_style, line, note};
-use crate::library::{Message, NAME, NOTE, Shelf, Shown, count};
+use crate::library::{Message, NAME, NOTE, Shelf, Shown};
 use crate::view::{SEMIBOLD, separator};
 use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Background, Border, Center, Color, Element, Fill, Padding};
@@ -111,14 +111,14 @@ impl App {
         if !favourites.is_empty() {
             let mut buttons = Vec::new();
             if favourites.len() > FAVOURITES_SHOWN {
-                let label = format!("Show all {}", favourites.len());
+                let label = tr!("show-all", count = favourites.len());
                 let show = Message::Show(Shelf::Favourites).into();
                 buttons.push(text_button(label, 12.0, tokens.accent, tokens, show));
             } else {
                 let show = Message::Show(Shelf::Favourites).into();
-                buttons.push(text_button("Show", 12.0, tokens.accent, tokens, show));
+                buttons.push(text_button(tr!("show"), 12.0, tokens.accent, tokens, show));
             }
-            rows = rows.push(heading("Favourites", tokens, buttons));
+            rows = rows.push(heading(tr!("favourites"), tokens, buttons));
             for saved in favourites.into_iter().take(FAVOURITES_SHOWN) {
                 let icon = Icon::StarFilled.view(18.0, color(None)).into();
                 rows = rows.push(self.saved_row(icon, saved, None));
@@ -126,21 +126,18 @@ impl App {
         }
         let accent = tokens.accent;
         let buttons = vec![
-            text_button("Import", 12.0, accent, tokens, Message::Import.into()),
+            text_button(tr!("import"), 12.0, accent, tokens, Message::Import.into()),
             text_button(
-                "New",
+                tr!("new"),
                 12.0,
                 accent,
                 tokens,
                 Message::CreateCollection.into(),
             ),
         ];
-        rows = rows.push(heading("Collections", tokens, buttons));
+        rows = rows.push(heading(tr!("collections"), tokens, buttons));
         if library.collections.is_empty() {
-            rows = rows.push(note(
-                "Keep places together, or import them from GPX and GeoJSON files.",
-                tokens,
-            ));
+            rows = rows.push(note(tr!("collections-hint"), tokens));
         }
         for collection in &library.collections {
             let content = row![
@@ -214,7 +211,7 @@ impl App {
     pub fn shelf_bar<'a>(&'a self, shown: &'a Shown) -> Element<'a, AppMessage> {
         let tokens = self.tokens();
         let title: Element<_> = match &shown.renaming {
-            Some(name) => text_input("Name of the collection", name)
+            Some(name) => text_input(tr!("collection-name"), name)
                 .id(NAME)
                 .size(15)
                 .padding([6, 2])
@@ -231,7 +228,7 @@ impl App {
         };
         let end = match shown.renaming {
             Some(_) => text_button(
-                "Done",
+                tr!("done"),
                 13.0,
                 tokens.accent,
                 tokens,
@@ -288,12 +285,12 @@ impl App {
             content = content
                 .push(container(row(swatches).spacing(10).align_y(Center)).padding([8.0, 9.0]));
         }
-        let size = count(shown.places.len(), "place", "places");
+        let size = tr!("places", count = shown.places.len());
         content = content.push(container(text(size).size(12).color(tokens.muted)).padding([4, 9]));
         if shown.places.is_empty() {
             let hint = match shown.shelf {
-                Shelf::Favourites => "Save a place with the star on its card.",
-                Shelf::Collection(_) => "Add a place from its card, with Add to.",
+                Shelf::Favourites => tr!("favourites-hint"),
+                Shelf::Collection(_) => tr!("collection-hint"),
             };
             content = content.push(note(hint, tokens));
         }
@@ -307,7 +304,7 @@ impl App {
         }
 
         let accent = tokens.accent;
-        let mut actions = row![text("Export as").size(12).color(tokens.muted)]
+        let mut actions = row![text(tr!("export-as")).size(12).color(tokens.muted)]
             .spacing(2)
             .align_y(Center);
         if !shown.places.is_empty() {
@@ -321,8 +318,14 @@ impl App {
             let rename = Message::StartRename.into();
             let delete = Message::AskDelete.into();
             actions = actions
-                .push(text_button("Rename", 12.0, accent, tokens, rename))
-                .push(text_button("Delete", 12.0, tokens.negative, tokens, delete));
+                .push(text_button(tr!("rename"), 12.0, accent, tokens, rename))
+                .push(text_button(
+                    tr!("delete"),
+                    12.0,
+                    tokens.negative,
+                    tokens,
+                    delete,
+                ));
         }
         let mut end = column![
             container(separator(tokens)).padding([6, 3]),
@@ -330,15 +333,18 @@ impl App {
         ]
         .spacing(2);
         if shown.deleting {
-            let question = format!(
-                "Delete “{}”? Places that are favourites or in other collections stay.",
-                library.title(shown.shelf)
-            );
+            let question = tr!("delete-collection", name = library.title(shown.shelf));
             let answer = row![
                 space().width(Fill),
-                text_button("Cancel", 12.0, accent, tokens, Message::CancelDelete.into()),
                 text_button(
-                    "Delete",
+                    tr!("cancel"),
+                    12.0,
+                    accent,
+                    tokens,
+                    Message::CancelDelete.into()
+                ),
+                text_button(
+                    tr!("delete"),
                     12.0,
                     tokens.negative,
                     tokens,
@@ -360,16 +366,16 @@ impl App {
         let saved = self.library.saved_for(place);
         let is_favourite = saved.is_some_and(|saved| saved.favourite);
         let (star, label) = if is_favourite {
-            (Icon::StarFilled.view(16.0, color(None)), "Saved")
+            (Icon::StarFilled.view(16.0, color(None)), tr!("saved-place"))
         } else {
-            (Icon::Star.view(16.0, tokens.text), "Save")
+            (Icon::Star.view(16.0, tokens.text), tr!("save"))
         };
         let save = row![star, text(label).size(13).color(tokens.text)]
             .spacing(6)
             .align_y(Center);
         let collections = row![
             Icon::Collection.view(16.0, tokens.text),
-            text("Add to").size(13).color(tokens.text),
+            text(tr!("add-to")).size(13).color(tokens.text),
         ]
         .spacing(6)
         .align_y(Center);
@@ -388,7 +394,7 @@ impl App {
         let saved = library.saved_for(place);
         let mut content = column![].spacing(1);
         if library.choosing {
-            content = content.push(heading("Add to a collection", tokens, Vec::new()));
+            content = content.push(heading(tr!("add-to-collection"), tokens, Vec::new()));
             for collection in &library.collections {
                 let is_in = saved.is_some_and(|saved| saved.collections.contains(&collection.id));
                 let mark: Element<_> = if is_in {
@@ -408,14 +414,14 @@ impl App {
             }
             let new = row![
                 container(Icon::Plus.view(16.0, tokens.accent)).center(18),
-                text("New collection").size(13).color(tokens.accent),
+                text(tr!("new-collection")).size(13).color(tokens.accent),
             ]
             .spacing(11)
             .align_y(Center);
             content = content.push(list_button(new, tokens, Message::NewWithPlace.into()));
         }
         if saved.is_some() {
-            let field = text_input("Add a note", &library.note)
+            let field = text_input(tr!("add-note"), &library.note)
                 .id(NOTE)
                 .size(13)
                 .padding([6, 2])

@@ -1,7 +1,7 @@
 //! Times of day and lengths of time, written as people read them.
 
 use jiff::Timestamp;
-use jiff::civil::{Date, Time};
+use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
 
 /// How the clocks of the user's country show the time.
@@ -40,10 +40,44 @@ impl Clock {
 /// A day, named after its distance from today where that is shorter.
 pub fn day(date: Date, today: Date) -> String {
     match (date - today).get_days() {
-        0 => "Today".to_owned(),
-        1 => "Tomorrow".to_owned(),
-        -1 => "Yesterday".to_owned(),
-        _ => date.strftime("%a %-d %b").to_string(),
+        0 => tr!("today").to_owned(),
+        1 => tr!("tomorrow").to_owned(),
+        -1 => tr!("yesterday").to_owned(),
+        _ => tr!(
+            "date",
+            weekday = weekday(date.weekday()),
+            day = date.day().to_string(),
+            month = month(date.month())
+        ),
+    }
+}
+
+fn weekday(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => tr!("monday"),
+        Weekday::Tuesday => tr!("tuesday"),
+        Weekday::Wednesday => tr!("wednesday"),
+        Weekday::Thursday => tr!("thursday"),
+        Weekday::Friday => tr!("friday"),
+        Weekday::Saturday => tr!("saturday"),
+        Weekday::Sunday => tr!("sunday"),
+    }
+}
+
+fn month(month: i8) -> &'static str {
+    match month {
+        1 => tr!("january"),
+        2 => tr!("february"),
+        3 => tr!("march"),
+        4 => tr!("april"),
+        5 => tr!("may"),
+        6 => tr!("june"),
+        7 => tr!("july"),
+        8 => tr!("august"),
+        9 => tr!("september"),
+        10 => tr!("october"),
+        11 => tr!("november"),
+        _ => tr!("december"),
     }
 }
 
@@ -51,9 +85,9 @@ pub fn day(date: Date, today: Date) -> String {
 pub fn duration(seconds: f64) -> String {
     let minutes = ((seconds / 60.0).round() as u64).max(1);
     match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
+        (0, minutes) => tr!("minutes", minutes = minutes),
+        (hours, 0) => tr!("hours", hours = hours),
+        (hours, minutes) => tr!("hours-minutes", hours = hours, minutes = minutes),
     }
 }
 

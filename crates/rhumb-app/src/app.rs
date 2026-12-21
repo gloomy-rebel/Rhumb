@@ -3,6 +3,7 @@
 use crate::clock::Clock;
 use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
+use crate::i18n::Units;
 use crate::library::{self, Shelves};
 use crate::location::Location;
 use crate::map_view::Input;
@@ -14,7 +15,7 @@ use iced::futures::stream;
 use iced::keyboard::{self, Key, key};
 use iced::widget::operation;
 use iced::{Size, Subscription, Task, event, theme, time, window};
-use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
+use rhumb_geo::{Camera, LonLat, Motion, TileId, Viewport, World};
 use rhumb_render::{Frame, ImageTile, Map, TileData, shade_terrarium};
 use rhumb_store::Library;
 use rhumb_tiles::{Areas, Cache, Source, SourceConfig, TileLoader};
@@ -142,11 +143,17 @@ impl App {
         let (settings_file, settings) =
             SettingsFile::open(folders.config_dir().join("settings.toml"));
         let locale = sys_locale::get_locale().unwrap_or_else(|| "en".to_owned());
-        let language = locale
+        // A language chosen in the settings goes before the system's.
+        let chosen = match settings.language.trim() {
+            "" => locale.as_str(),
+            language => language,
+        };
+        crate::i18n::init(chosen);
+        let language = chosen
             .split(['-', '_', '.'])
             .next()
             .unwrap_or("en")
-            .to_owned();
+            .to_lowercase();
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -212,7 +219,7 @@ impl App {
             frame: None,
             glass: GlassLayer::default(),
             popover: None,
-            units: Units::for_locale(&locale),
+            units: Units(rhumb_geo::Units::for_locale(&locale)),
             clock: Clock::for_locale(&locale),
             finder,
             library: Shelves::new(library),

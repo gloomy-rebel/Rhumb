@@ -69,14 +69,17 @@ impl App {
         let scale = scale_bar(
             self.camera.metres_per_pixel(self.viewport),
             110.0,
-            self.units,
+            self.units.0,
         );
         let bar = container(Space::new().height(3).width(scale.width as f32)).style(move |_| {
             container::Style::default()
                 .background(tokens.text)
                 .border(Border::default().rounded(2))
         });
-        let label = text(scale.label).size(11).font(SEMIBOLD).color(tokens.text);
+        let label = text(crate::i18n::decimals(scale.label))
+            .size(11)
+            .font(SEMIBOLD)
+            .color(tokens.text);
         let content = container(column![label, bar].spacing(4)).padding([7, 11]);
         container(glass(&self.glass, 11.0, content))
             .align_y(Bottom)
@@ -122,28 +125,28 @@ impl App {
             })
             .on_press(Message::Toggle3d);
         let tilt_tip = if flat {
-            "Tilt the map"
+            tr!("tilt-map")
         } else {
-            "Look straight down"
+            tr!("look-down")
         };
         let zoom = column![
             tip(
                 icon_button(Icon::Plus, CONTROL, tokens, Message::ZoomIn),
-                "Zoom in",
+                tr!("zoom-in"),
                 left
             ),
             container(separator(tokens)).padding([0, 9]).width(CONTROL),
             tip(
                 icon_button(Icon::Minus, CONTROL, tokens, Message::ZoomOut),
-                "Zoom out",
+                tr!("zoom-out"),
                 left
             ),
         ];
         let locate_tip = match self.location.as_ref().map(|location| location.status) {
-            Some(rhumb_location::Status::Found(_)) => "Go to my location",
-            Some(rhumb_location::Status::Waiting) => "Finding your location…",
-            Some(_) => "Hide the message",
-            None => "Show my location",
+            Some(rhumb_location::Status::Found(_)) => tr!("go-to-location"),
+            Some(rhumb_location::Status::Waiting) => tr!("finding-location"),
+            Some(_) => tr!("hide-message"),
+            None => tr!("show-location"),
         };
         let locate_colour = if self.location.as_ref().is_some_and(|l| l.fix().is_some()) {
             tokens.accent
@@ -161,9 +164,13 @@ impl App {
             .on_press(Message::Locate);
         let controls = column![
             group(tip(locate, locate_tip, left)),
-            group(tip(north, "Face north", left)),
+            group(tip(north, tr!("face-north"), left)),
             group(tip(tilt, tilt_tip, left)),
-            single(Icon::Layers, "Map style", Message::Toggle(Popover::Styles)),
+            single(
+                Icon::Layers,
+                tr!("map-style"),
+                Message::Toggle(Popover::Styles)
+            ),
             group(zoom.into()),
         ]
         .spacing(9);
@@ -225,7 +232,7 @@ impl App {
             list_button(content, tokens, Message::ChooseStyle(style))
         });
         let content = column![
-            heading("Map style", tokens),
+            heading(tr!("map-style"), tokens),
             column(choices.collect::<Vec<_>>()).spacing(1)
         ]
         .spacing(6);
@@ -239,41 +246,26 @@ impl App {
             text_button(label, 12.0, tokens.accent, tokens, Message::OpenLink(url))
         };
         let links = column![
-            link(
-                "OpenStreetMap contributors",
-                "https://www.openstreetmap.org/copyright"
-            ),
+            link(tr!("credit-osm"), "https://www.openstreetmap.org/copyright"),
             link("OpenMapTiles", "https://www.openmaptiles.org/"),
             link("OpenFreeMap", "https://openfreemap.org/"),
+            link(tr!("credit-imagery"), "https://cloudless.eox.at/"),
             link(
-                "EOxCloudless 2016 by EOX IT Services GmbH",
-                "https://cloudless.eox.at/"
-            ),
-            link(
-                "Elevation by Mapterhorn and its sources",
+                tr!("credit-elevation"),
                 "https://mapterhorn.com/attribution"
             ),
-            link("Photon search by komoot", "https://photon.komoot.io/"),
-            link("Valhalla routes by FOSSGIS", "https://www.fossgis.de/"),
-            link(
-                "Public transport by Transitous",
-                "https://transitous.org/sources/"
-            ),
+            link(tr!("credit-search"), "https://photon.komoot.io/"),
+            link(tr!("credit-routes"), "https://www.fossgis.de/"),
+            link(tr!("credit-transit"), "https://transitous.org/sources/"),
             link("Overpass API", "https://overpass-api.de/"),
-            link("Wikipedia and Wikidata", "https://www.wikipedia.org/"),
-            link("Inter typeface", "https://rsms.me/inter/"),
+            link(tr!("credit-wikipedia"), "https://www.wikipedia.org/"),
+            link(tr!("credit-typeface"), "https://rsms.me/inter/"),
         ];
         let content = column![
             heading(concat!("Rhumb ", env!("CARGO_PKG_VERSION")), tokens),
-            container(note(
-                "Map, imagery, elevation, search, place details and type by:"
-            ))
-            .padding([0, 9]),
+            container(note(tr!("credits-intro"))).padding([0, 9]),
             container(links).padding([0, 2]),
-            container(note(
-                "Imagery contains modified Copernicus Sentinel data 2016 & 2017 (CC BY 4.0)."
-            ))
-            .padding([0, 9]),
+            container(note(tr!("credits-imagery-note"))).padding([0, 9]),
         ]
         .spacing(5);
         glass(&self.glass, 16.0, container(content).padding(9).width(240))
@@ -284,9 +276,9 @@ impl App {
         let content = row![
             Icon::Info.view(17.0, tokens.accent),
             text(if self.offline.has_ready() {
-                "The map service can't be reached. Downloaded areas still work."
+                tr!("offline-areas-work")
             } else {
-                "The map service can't be reached. Trying again…"
+                tr!("offline-trying")
             })
             .size(13)
             .color(tokens.text),

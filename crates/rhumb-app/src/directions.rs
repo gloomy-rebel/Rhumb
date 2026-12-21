@@ -316,28 +316,28 @@ fn bounds<'a>(paths: impl IntoIterator<Item = &'a [World]>) -> Option<(World, Wo
 
 fn explain_transit(error: &Error) -> &'static str {
     match error {
-        Error::Disabled => "Public transport is turned off in the settings.",
-        Error::Busy => "The public transport service is busy. Try again in a moment.",
-        Error::Network(_) => "The public transport service can't be reached.",
+        Error::Disabled => tr!("transit-off"),
+        Error::Busy => tr!("transit-busy"),
+        Error::Network(_) => tr!("transit-unreachable"),
         Error::NoRoute | Error::TooFar | Error::NoRoad => {
-            "No connection was found for this time. Try another time."
+            tr!("transit-none")
         }
         Error::Address(_) | Error::Unexpected(_) | Error::Refused(_) => {
-            "The public transport service sent an answer Rhumb can't read."
+            tr!("transit-unreadable")
         }
     }
 }
 
 fn explain(error: &Error) -> &'static str {
     match error {
-        Error::Disabled => "Directions are turned off in the settings.",
-        Error::Busy => "The route service is busy. Try again in a moment.",
-        Error::Network(_) => "The route service can't be reached.",
-        Error::TooFar => "These places are too far apart for this way of travelling.",
-        Error::NoRoad => "There is no road or path near one of these places.",
-        Error::NoRoute => "No route connects these places.",
+        Error::Disabled => tr!("routes-off"),
+        Error::Busy => tr!("routes-busy"),
+        Error::Network(_) => tr!("routes-unreachable"),
+        Error::TooFar => tr!("routes-too-far"),
+        Error::NoRoad => tr!("routes-no-road"),
+        Error::NoRoute => tr!("routes-none"),
         Error::Address(_) | Error::Unexpected(_) | Error::Refused(_) => {
-            "The route service sent an answer Rhumb can't read."
+            tr!("routes-unreadable")
         }
     }
 }
@@ -382,7 +382,7 @@ impl App {
                     editing.highlighted = None;
                     editing.list = match result {
                         Ok(places) if places.is_empty() => {
-                            List::Problem("No places found.".to_owned())
+                            List::Problem(tr!("no-places").to_owned())
                         }
                         Ok(places) => {
                             editing.highlighted = Some(0);
@@ -606,7 +606,7 @@ impl App {
         let Some(stop) = directions.and_then(|directions| directions.next_stop(can_add)) else {
             return Task::none();
         };
-        let place = Place::at(position, position.to_degrees_text(), "Coordinates");
+        let place = Place::at(position, position.to_degrees_text(), tr!("coordinates"));
         let name = self.name_position(place.clone(), |named| {
             Message::Named(Box::new(named)).into()
         });
@@ -645,7 +645,7 @@ impl App {
             return Task::none();
         };
         if same_places(&positions) {
-            let problem = "The start and the destination are the same place.";
+            let problem = tr!("same-place");
             directions.trip = Trip::Failed(problem.to_owned());
             return Task::none();
         }

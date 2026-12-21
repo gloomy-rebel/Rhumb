@@ -23,10 +23,10 @@ impl App {
         };
         match export {
             Export::Gpx => match rhumb_store::export_way(&way) {
-                Ok(bytes) => save(&way.name, "GPX", "gpx", bytes),
+                Ok(bytes) => save(&way.name, tr!("gpx-file"), "gpx", bytes),
                 Err(error) => {
                     tracing::warn!(%error, "could not write a route");
-                    self.export_done(Err("The file could not be made.".to_owned()));
+                    self.export_done(Err(tr!("file-not-made").to_owned()));
                     Task::none()
                 }
             },
@@ -51,7 +51,7 @@ impl App {
         self.capturing = false;
         let window::Screenshot { rgba, size, .. } = shot;
         let png = image::RgbaImage::from_raw(size.width, size.height, rgba.to_vec())
-            .ok_or_else(|| "The picture is incomplete.".to_owned())
+            .ok_or_else(|| "the picture is incomplete".to_owned())
             .and_then(|picture| {
                 let mut bytes = Vec::new();
                 picture
@@ -60,10 +60,10 @@ impl App {
                 Ok(bytes)
             });
         match png {
-            Ok(bytes) => save(&name, "PNG picture", "png", bytes),
+            Ok(bytes) => save(&name, tr!("png-picture"), "png", bytes),
             Err(error) => {
                 tracing::warn!(%error, "could not make a picture");
-                self.export_done(Err("The picture could not be made.".to_owned()));
+                self.export_done(Err(tr!("picture-not-made").to_owned()));
                 Task::none()
             }
         }
@@ -72,7 +72,7 @@ impl App {
     pub fn export_done(&mut self, result: Result<Option<String>, String>) {
         if let Some(directions) = &mut self.directions {
             directions.notice = match result {
-                Ok(Some(file)) => Some(format!("Saved {file}.")),
+                Ok(Some(file)) => Some(tr!("saved", file = file)),
                 Ok(None) => None,
                 Err(problem) => Some(problem),
             };
@@ -89,8 +89,10 @@ fn way(directions: &Directions) -> Option<Way> {
         .map(|place| (place.name.clone(), place.position))
         .collect();
     let name = match (stops.first(), stops.last()) {
-        (Some((from, _)), Some((to, _))) if stops.len() > 1 => format!("{from} to {to}"),
-        _ => "Route".to_owned(),
+        (Some((from, _)), Some((to, _))) if stops.len() > 1 => {
+            tr!("route-name", from = from.as_str(), to = to.as_str())
+        }
+        _ => tr!("route").to_owned(),
     };
     let (path, instructions) = match &directions.trip {
         Trip::Ready { routes, chosen, .. } => {
@@ -115,12 +117,17 @@ fn way(directions: &Directions) -> Option<Way> {
                 .legs
                 .iter()
                 .map(|leg| {
-                    let to = leg.to.name.as_deref().unwrap_or("the destination");
+                    let to = leg.to.name.as_deref().unwrap_or(tr!("the-destination"));
                     let text = match &leg.ride {
                         Some(ride) => {
-                            format!("{} towards {} to {to}", ride.line.name, ride.headsign)
+                            tr!(
+                                "ride-to",
+                                line = ride.line.name.as_str(),
+                                towards = ride.headsign.as_str(),
+                                to = to
+                            )
                         }
-                        None => format!("Walk to {to}"),
+                        None => tr!("walk-to", to = to),
                     };
                     (text, leg.from.position)
                 })
@@ -144,7 +151,7 @@ fn save(name: &str, kind: &str, extension: &str, bytes: Vec<u8>) -> Task<AppMess
         .map(|c| if r#"/\:*?"<>|"#.contains(c) { '-' } else { c })
         .collect();
     let dialog = rfd::AsyncFileDialog::new()
-        .set_title(format!("Save {name}"))
+        .set_title(tr!("save-title", name = name))
         .set_file_name(format!("{}.{extension}", file.trim()))
         .add_filter(kind, &[extension]);
     Task::perform(
@@ -156,7 +163,7 @@ fn save(name: &str, kind: &str, extension: &str, bytes: Vec<u8>) -> Task<AppMess
                 Ok(()) => Ok(Some(handle.file_name())),
                 Err(error) => {
                     tracing::warn!(%error, "could not write a file");
-                    Err(format!("{} could not be saved.", handle.file_name()))
+                    Err(tr!("not-saved", file = handle.file_name()))
                 }
             }
         },

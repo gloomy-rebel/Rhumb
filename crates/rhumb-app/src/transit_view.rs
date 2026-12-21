@@ -64,22 +64,22 @@ pub fn vehicle_icon(vehicle: Vehicle) -> Icon {
 
 fn vehicle_name(vehicle: Vehicle) -> &'static str {
     match vehicle {
-        Vehicle::Bus => "Bus",
-        Vehicle::Coach => "Coach",
-        Vehicle::Tram => "Tram",
-        Vehicle::Subway => "Subway",
-        Vehicle::Suburban | Vehicle::Regional | Vehicle::LongDistance => "Train",
-        Vehicle::Ferry => "Ferry",
-        Vehicle::Plane => "Plane",
-        Vehicle::Lift => "Lift",
-        Vehicle::Other => "Line",
+        Vehicle::Bus => tr!("bus"),
+        Vehicle::Coach => tr!("coach"),
+        Vehicle::Tram => tr!("tram"),
+        Vehicle::Subway => tr!("subway"),
+        Vehicle::Suburban | Vehicle::Regional | Vehicle::LongDistance => tr!("train"),
+        Vehicle::Ferry => tr!("ferry-line"),
+        Vehicle::Plane => tr!("plane"),
+        Vehicle::Lift => tr!("lift"),
+        Vehicle::Other => tr!("line"),
     }
 }
 
 /// A platform or track, which some operators already name in full, such as "Pos. 4".
 pub fn platform(track: &str) -> String {
     if track.starts_with(|letter: char| letter.is_ascii_digit()) {
-        format!("Platform {track}")
+        tr!("platform", track = track)
     } else {
         track.to_owned()
     }
@@ -116,12 +116,15 @@ impl App {
                 middle = middle.push(line(text(below.join(" · ")).size(11.5).color(tokens.muted)));
             }
             let time: Element<_> = if departure.cancelled {
-                text("Cancelled").size(13).color(tokens.negative).into()
+                text(tr!("cancelled"))
+                    .size(13)
+                    .color(tokens.negative)
+                    .into()
             } else {
                 let minutes = minutes_until(departure.time.expected, now);
                 let label = match minutes {
-                    ..=0 => "Now".to_owned(),
-                    1..60 => format!("{minutes} min"),
+                    ..=0 => tr!("now").to_owned(),
+                    1..60 => tr!("minutes", minutes = minutes),
                     _ => self.clock.at(departure.time.expected, &departure.zone),
                 };
                 timed(label, departure.time, tokens, 13.0)
@@ -136,19 +139,14 @@ impl App {
             .padding([5, 9])
             .into()
         });
-        let heading = text("Departures")
+        let heading = text(tr!("departures"))
             .size(13)
             .font(SEMIBOLD)
             .color(tokens.muted);
         column![container(heading).padding([2, 9])]
             .extend(rows)
             .push(
-                container(
-                    text("Times are local. Green ones are live.")
-                        .size(11.5)
-                        .color(tokens.muted),
-                )
-                .padding([2, 9]),
+                container(text(tr!("times-local")).size(11.5).color(tokens.muted)).padding([2, 9]),
             )
             .spacing(1)
             .into()

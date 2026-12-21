@@ -2,6 +2,7 @@
 
 use crate::app::{App, Message as AppMessage};
 use crate::finder_view::{line, note};
+use crate::i18n::decimals;
 use crate::library_view::heading;
 use crate::view::{OWN_WINDOW_CONTROLS, SEMIBOLD};
 use iced::futures::SinkExt;
@@ -169,7 +170,7 @@ impl App {
                     Ok(id) => id,
                     Err(error) => {
                         tracing::warn!(%error, "could not start a download");
-                        self.offline.notice = Some("The area can't be saved.".to_owned());
+                        self.offline.notice = Some(tr!("area-not-saved").to_owned());
                         return Task::none();
                     }
                 };
@@ -211,7 +212,7 @@ impl App {
                 if let (Some(store), false) = (&self.offline.store, running == Some(id)) {
                     if let Err(error) = store.delete(id) {
                         tracing::warn!(%error, "could not delete an area");
-                        self.offline.notice = Some("The area can't be deleted.".to_owned());
+                        self.offline.notice = Some(tr!("area-not-deleted").to_owned());
                     }
                     self.offline.reload();
                 }
@@ -284,11 +285,7 @@ impl App {
                     tracing::warn!(%error, "could not name an area");
                 }
                 if outcome.state == AreaState::Incomplete && !stopped {
-                    self.offline.notice = Some(
-                        "This area needs more than one download may fetch. \
-                         Resume it to download the rest."
-                            .to_owned(),
-                    );
+                    self.offline.notice = Some(tr!("area-incomplete").to_owned());
                 }
             }
             Err(error) => {
@@ -296,11 +293,7 @@ impl App {
                 if let Err(error) = store.set_state(id, AreaState::Incomplete) {
                     tracing::warn!(%error, "could not mark an area as incomplete");
                 }
-                self.offline.notice = Some(
-                    "The download stopped because the map service can't be reached. \
-                     Resume it when you're online."
-                        .to_owned(),
-                );
+                self.offline.notice = Some(tr!("download-stopped").to_owned());
             }
         }
         self.offline.reload();
@@ -358,7 +351,7 @@ impl App {
         let mut rows = column![].spacing(1);
         let buttons = match (&offline.store, &offline.running) {
             (Some(_), None) => vec![text_button(
-                "Download",
+                tr!("download"),
                 12.0,
                 tokens.accent,
                 tokens,
@@ -366,7 +359,7 @@ impl App {
             )],
             _ => Vec::new(),
         };
-        rows = rows.push(heading("Offline maps", tokens, buttons));
+        rows = rows.push(heading(tr!("offline-maps"), tokens, buttons));
         if let Some(notice) = &offline.notice {
             let content = row![
                 Icon::Info.view(17.0, tokens.accent),
@@ -385,12 +378,9 @@ impl App {
             rows = rows.push(container(shown).padding([2, 0]));
         }
         if offline.store.is_none() {
-            rows = rows.push(note("Offline maps can't be kept on this computer.", tokens));
+            rows = rows.push(note(tr!("offline-unavailable"), tokens));
         } else if offline.areas.is_empty() {
-            rows = rows.push(note(
-                "Download an area to see the map and search it without a network.",
-                tokens,
-            ));
+            rows = rows.push(note(tr!("offline-hint"), tokens));
         }
         for area in &offline.areas {
             rows = rows.push(self.area_row(area));
@@ -406,13 +396,13 @@ impl App {
             (Some(running), _) => {
                 let kept = running.kept;
                 let share = u64::from(kept.tiles) * 100 / u64::from(kept.of.max(1));
-                format!("Downloading · {share} % · {}", size(kept.bytes))
+                tr!("downloading", share = share, size = size(kept.bytes))
             }
-            (None, AreaState::Incomplete) => format!("Incomplete · {}", size(area.bytes)),
+            (None, AreaState::Incomplete) => tr!("incomplete", size = size(area.bytes)),
             (None, _) => size(area.bytes),
         };
         let name = if area.name.is_empty() {
-            "Map area"
+            tr!("map-area")
         } else {
             area.name.as_str()
         };
@@ -431,11 +421,11 @@ impl App {
             text_button(label, 12.0, color, tokens, message.into())
         };
         let actions: Element<_> = if running.is_some() {
-            small("Stop", tokens.accent, Message::Stop)
+            small(tr!("stop"), tokens.accent, Message::Stop)
         } else if offline.deleting == Some(area.id) {
             row![
-                small("Delete", tokens.negative, Message::Delete(area.id)),
-                small("Cancel", tokens.accent, Message::CancelDelete),
+                small(tr!("delete"), tokens.negative, Message::Delete(area.id)),
+                small(tr!("cancel"), tokens.accent, Message::CancelDelete),
             ]
             .into()
         } else {
@@ -447,7 +437,7 @@ impl App {
             );
             match (area.state, offline.running.is_none()) {
                 (AreaState::Incomplete, true) => row![
-                    small("Resume", tokens.accent, Message::Resume(area.id)),
+                    small(tr!("resume"), tokens.accent, Message::Resume(area.id)),
                     delete
                 ]
                 .align_y(Center)
@@ -483,22 +473,20 @@ impl App {
         let plan = self.offline_plan();
         let allowed = plan.as_ref().is_some_and(Plan::is_allowed);
         let detail = match &plan {
-            Some(plan) if plan.is_allowed() => format!(
-                "About {} · {} tiles",
-                size(plan.bytes),
-                thousands(plan.tiles)
+            Some(plan) if plan.is_allowed() => tr!(
+                "download-estimate",
+                size = size(plan.bytes),
+                tiles = thousands(plan.tiles)
             ),
-            Some(_) => "Too large to download at once. Zoom in to choose a smaller area.".into(),
-            None => "Look straight down to frame an area.".into(),
+            Some(_) => tr!("area-too-large").into(),
+            None => tr!("look-down-to-frame").into(),
         };
         let content = column![
-            text("Download this area")
+            text(tr!("download-area"))
                 .size(15)
                 .font(SEMIBOLD)
                 .color(tokens.text),
-            text("Move and zoom the map to frame it.")
-                .size(12.5)
-                .color(tokens.muted),
+            text(tr!("frame-area")).size(12.5).color(tokens.muted),
             text(detail).size(12.5).color(if allowed || plan.is_none() {
                 tokens.muted
             } else {
@@ -507,13 +495,13 @@ impl App {
             row![
                 space().width(Fill),
                 text_button(
-                    "Cancel",
+                    tr!("cancel"),
                     13.0,
                     tokens.accent,
                     tokens,
                     Message::CancelChoice.into()
                 ),
-                filled_button("Download", allowed.then_some(Message::Download.into())),
+                filled_button(tr!("download"), allowed.then_some(Message::Download.into())),
             ]
             .spacing(6)
             .align_y(Center),
@@ -573,8 +561,8 @@ fn estimate(a: World, b: World) -> u64 {
 fn size(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1_000_000.0;
     match megabytes {
-        m if m < 0.1 => "Less than 0.1 MB".to_owned(),
-        m if m < 10.0 => format!("{m:.1} MB"),
+        m if m < 0.1 => tr!("less-than-tenth").to_owned(),
+        m if m < 10.0 => decimals(format!("{m:.1} MB")),
         m => format!("{m:.0} MB"),
     }
 }
@@ -585,7 +573,7 @@ fn thousands(number: u64) -> String {
     let mut grouped = String::new();
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
+            grouped.push_str(tr!("thousands-separator"));
         }
         grouped.push(digit);
     }
