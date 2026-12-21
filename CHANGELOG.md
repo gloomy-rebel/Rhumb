@@ -19,6 +19,8 @@ All notable changes are listed here. The format follows
 
 - Dragging with the right button turns the map by moving sideways, instead of around the
   centre, so that moving up and down can tilt it.
+- Search results are shown where most of them are, instead of around the first one, so
+  that one far-away match no longer moves the map away from the others.
 
 ## [0.6.0] - Unreleased
 
