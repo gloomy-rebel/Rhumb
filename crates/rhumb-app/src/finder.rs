@@ -305,7 +305,8 @@ impl Finder {
         self.list.rows(&self.query)
     }
 
-    fn reset(&mut self) {
+    /// Closes the panel and forgets what was searched for.
+    pub fn reset(&mut self) {
         self.is_open = false;
         self.query.clear();
         self.list = List::Empty;

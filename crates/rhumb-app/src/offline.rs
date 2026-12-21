@@ -1,6 +1,7 @@
 //! Areas of the map downloaded for use without a network.
 
 use crate::app::{App, Message as AppMessage};
+use crate::finder;
 use crate::finder_view::{line, note};
 use crate::i18n::decimals;
 use crate::library_view::heading;
@@ -153,7 +154,7 @@ impl App {
                 }
                 self.offline.choosing = true;
                 self.offline.deleting = None;
-                self.finder.is_open = false;
+                self.finder.reset();
                 // The frame is easiest to judge from straight above, facing north.
                 self.motion.tilt_to(0.0);
                 self.motion.turn_to(0.0);
@@ -176,7 +177,9 @@ impl App {
                 };
                 self.offline.choosing = false;
                 self.offline.reload();
-                return self.download(id);
+                let download = self.download(id);
+                // The panel shows how far it is and can stop it.
+                return Task::batch([download, self.find(finder::Message::Open)]);
             }
             Message::Progress(id, kept) => {
                 if let Some(running) = &mut self.offline.running
@@ -200,7 +203,7 @@ impl App {
             Message::Show(id) => {
                 if let Some(area) = self.offline.area(id) {
                     let corners = area.corners;
-                    self.finder.is_open = false;
+                    self.finder.reset();
                     self.show(corners, 16.0);
                 }
             }
