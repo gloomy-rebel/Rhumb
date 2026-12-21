@@ -243,3 +243,13 @@ download-area = Dieses Gebiet laden
 frame-area = Verschiebe und zoome die Karte, um es einzurahmen.
 less-than-tenth = Weniger als 0,1 MB
 thousands-separator = { "." }
+
+problem = Etwas ist schiefgegangen
+settings-damaged = Einige Einstellungen sind nicht verständlich und werden nicht verwendet: { $names }. Änderungen an den Einstellungen werden erst wieder gespeichert, wenn die Datei berichtigt ist: { $file }
+settings-unreadable = Die Einstellungen konnten nicht gelesen werden. Es gelten die üblichen, und Änderungen daran werden nicht gespeichert. Die Datei ist { $file }
+settings-not-saved = Die Einstellungen konnten nicht gespeichert werden: { $file }
+library-newer = Deine Favoriten und Sammlungen wurden von einer neueren Version von Rhumb gespeichert. Diese Version kann sie nicht öffnen, und Orte, die du jetzt sicherst, gehen beim Schließen verloren. Die Datei blieb unverändert: { $file }
+library-damaged = Deine Favoriten und Sammlungen konnten nicht geöffnet werden. Orte, die du jetzt sicherst, gehen beim Schließen verloren. Die Datei blieb unverändert: { $file }
+library-failed = Deine gesicherten Orte konnten nicht gelesen oder geändert werden. Die letzte Änderung wurde vielleicht nicht gespeichert.
+areas-newer = Deine geladenen Gebiete stammen von einer neueren Version von Rhumb und lassen sich in dieser nicht verwenden. Die Datei blieb unverändert: { $file }
+areas-damaged = Deine geladenen Gebiete konnten nicht geöffnet werden, und neue lassen sich nicht laden. Die Datei blieb unverändert: { $file }

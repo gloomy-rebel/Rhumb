@@ -1,11 +1,14 @@
 //! Choices that are remembered between launches.
 
 use anyhow::{Context, Result};
-use rhumb_geo::{Camera, LonLat, MAX_PITCH};
+use rhumb_geo::{Camera, LonLat, MAX_PITCH, MAX_ZOOM};
 use rhumb_render::{Ground, Theme};
 use rhumb_services::{Avoid, Travel};
 use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use toml::{Table, Value};
 
 /// Address of the default map service.
 const MAP_SERVICE: &str = "https://tiles.openfreemap.org/planet";
@@ -211,7 +214,7 @@ impl View {
         Camera {
             bearing: or(self.bearing, 0.0).to_radians(),
             pitch: or(self.tilt, 0.0).to_radians().clamp(0.0, MAX_PITCH),
-            ..Camera::new(centre, or(self.zoom, default.zoom))
+            ..Camera::new(centre, or(self.zoom, default.zoom).clamp(0.0, MAX_ZOOM))
         }
     }
 }
@@ -229,50 +232,212 @@ impl From<&Camera> for View {
     }
 }
 
+/// Services that stay off when their address cannot be read, rather than going back to a
+/// public server the user may have turned away from.
+const OPTIONAL_SERVICES: [&str; 7] = [
+    "imagery_service",
+    "terrain_service",
+    "search_service",
+    "details_service",
+    "route_service",
+    "transit_service",
+    "wikipedia",
+];
+
+/// What was wrong with the settings file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Damage {
+    /// The file could not be read at all.
+    Unreadable,
+    /// These entries could not be understood.
+    Entries(Vec<String>),
+}
+
 /// Reads and writes the settings file.
 #[derive(Debug)]
 pub struct SettingsFile {
     path: PathBuf,
     /// Set when the file could not be understood, so that it is not overwritten.
-    protected: bool,
+    damage: Option<Damage>,
+    /// Entries this version does not know, which are kept for the version that does.
+    unknown: Table,
 }
 
 impl SettingsFile {
-    /// Opens the settings, falling back to the defaults if there are none.
+    /// Opens the settings, with the defaults for whatever is missing.
     pub fn open(path: PathBuf) -> (Self, Settings) {
-        let (settings, protected) = match read(&path) {
-            Ok(settings) => (settings.unwrap_or_default(), false),
+        let (settings, unknown, damage) = match std::fs::read(&path) {
+            Ok(data) => {
+                let (settings, unknown, bad) = understand(&String::from_utf8_lossy(&data));
+                let damage = (!bad.is_empty()).then_some(Damage::Entries(bad));
+                (settings, unknown, damage)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Default::default(),
             Err(error) => {
                 tracing::error!(%error, "using default settings");
-                (Settings::default(), true)
+                (Settings::default(), Table::new(), Some(Damage::Unreadable))
             }
         };
-        (Self { path, protected }, settings)
+        if let Some(damage) = &damage {
+            tracing::error!(?damage, "the settings file is left alone");
+        }
+        let file = Self {
+            path,
+            damage,
+            unknown,
+        };
+        (file, settings)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn damage(&self) -> Option<&Damage> {
+        self.damage.as_ref()
     }
 
     pub fn save(&self, settings: &Settings) -> Result<()> {
-        if self.protected {
+        if self.damage.is_some() {
             return Ok(());
+        }
+        let mut text = toml::to_string_pretty(settings)?;
+        if !self.unknown.is_empty() {
+            let mut table: Table = toml::from_str(&text)?;
+            merge(&mut table, self.unknown.clone());
+            text = toml::to_string_pretty(&table)?;
         }
         let folder = self.path.parent().context("settings need a folder")?;
         std::fs::create_dir_all(folder)?;
-        // Replacing the file in one step keeps it whole if the app is stopped midway.
+        // Replacing the file in one step keeps it whole if the app is stopped midway, and
+        // writing it out first does so if the power fails.
         let draft = self.path.with_extension("toml.new");
-        std::fs::write(&draft, toml::to_string_pretty(settings)?)?;
+        let mut file = File::create(&draft)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&draft, &self.path)?;
         Ok(())
     }
 }
 
-fn read(path: &Path) -> Result<Option<Settings>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+/// Reads as much as possible. Returns the settings, the entries this version does not know
+/// and the names of those that make no sense.
+fn understand(text: &str) -> (Settings, Table, Vec<String>) {
+    let (table, mut bad) = match toml::from_str::<Table>(text) {
+        Ok(table) => (table, Vec::new()),
+        Err(_) => read_lines(text),
     };
-    let settings =
-        toml::from_str(&text).with_context(|| format!("cannot understand {}", path.display()))?;
-    Ok(Some(settings))
+    let mut entries = Vec::new();
+    flatten(table, &mut Vec::new(), &mut entries);
+
+    let known = Table::try_from(Settings::default()).unwrap_or_default();
+    let mut good = Table::new();
+    let mut unknown = Table::new();
+    for (path, value) in entries {
+        if !knows(&known, &path) {
+            merge(&mut unknown, nest(&path, value));
+            continue;
+        }
+        let mut next = good.clone();
+        merge(&mut next, nest(&path, value));
+        if next.clone().try_into::<Settings>().is_ok() {
+            good = next;
+        } else {
+            bad.push(path.join("."));
+        }
+    }
+
+    let mut settings: Table = good;
+    for name in &bad {
+        let careful = match name.as_str() {
+            name if OPTIONAL_SERVICES.contains(&name) => Value::String(String::new()),
+            "keep_recent" => Value::Boolean(false),
+            _ => continue,
+        };
+        settings.insert(name.clone(), careful);
+    }
+    (settings.try_into().unwrap_or_default(), unknown, bad)
+}
+
+/// Reads a file that is not valid TOML line by line, leaving out the lines that are wrong.
+fn read_lines(text: &str) -> (Table, Vec<String>) {
+    let mut table = Table::new();
+    let mut bad = Vec::new();
+    let mut section = "";
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line;
+            if toml::from_str::<Table>(line).is_err() {
+                bad.push(line.to_owned());
+            }
+            continue;
+        }
+        match toml::from_str::<Table>(&format!("{section}\n{line}")) {
+            Ok(entry) => merge(&mut table, entry),
+            Err(_) => {
+                let name = line.split('=').next().unwrap_or(line).trim();
+                let section = section.trim_matches(['[', ']']);
+                bad.push(match section {
+                    "" => name.to_owned(),
+                    section => format!("{section}.{name}"),
+                });
+            }
+        }
+    }
+    (table, bad)
+}
+
+/// Lists every value with the names that lead to it.
+fn flatten(table: Table, path: &mut Vec<String>, entries: &mut Vec<(Vec<String>, Value)>) {
+    for (name, value) in table {
+        path.push(name);
+        match value {
+            Value::Table(inner) => flatten(inner, path, entries),
+            value => entries.push((path.clone(), value)),
+        }
+        path.pop();
+    }
+}
+
+/// Whether `path` leads to a setting, or to something in the place of one.
+fn knows(known: &Table, path: &[String]) -> bool {
+    match path {
+        [] => true,
+        [name, rest @ ..] => match known.get(name) {
+            Some(Value::Table(inner)) => knows(inner, rest),
+            Some(_) => true,
+            None => false,
+        },
+    }
+}
+
+/// Wraps `value` in a table for each of the names that lead to it.
+fn nest(path: &[String], value: Value) -> Table {
+    let mut names = path.iter().rev();
+    let mut table = Table::new();
+    if let Some(last) = names.next() {
+        table.insert(last.clone(), value);
+    }
+    for name in names {
+        table = Table::from_iter([(name.clone(), Value::Table(table))]);
+    }
+    table
+}
+
+/// Adds the entries of `from`, which go before those already in `into`.
+fn merge(into: &mut Table, from: Table) {
+    for (name, value) in from {
+        match (into.get_mut(&name), value) {
+            (Some(Value::Table(into)), Value::Table(from)) => merge(into, from),
+            (_, value) => {
+                into.insert(name, value);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -317,15 +482,80 @@ mod tests {
         assert_eq!(SettingsFile::open(path).1, settings);
     }
 
-    #[test]
-    fn a_damaged_file_is_left_alone() {
+    /// Opens a file with `text` and checks that saving leaves it alone.
+    fn open_damaged(text: &str) -> (Settings, Vec<String>) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.toml");
-        std::fs::write(&path, "style = 7").unwrap();
+        std::fs::write(&path, text).unwrap();
         let (file, settings) = SettingsFile::open(path.clone());
-        assert_eq!(settings, Settings::default());
         file.save(&settings).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "style = 7");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        match file.damage {
+            Some(Damage::Entries(bad)) => (settings, bad),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_wrong_entry_does_not_reset_the_others() {
+        let (settings, bad) = open_damaged(
+            "style = 7\nsearch_service = \"\"\n[directions]\ntravel = \"walk\"\n\
+             [directions.avoid]\ntolls = 3\nferries = true\n[view]\nzoom = \"near\"",
+        );
+        assert_eq!(bad, ["directions.avoid.tolls", "style", "view.zoom"]);
+        assert_eq!(settings.style, MapStyle::default());
+        assert_eq!(settings.search_service, "");
+        assert_eq!(settings.directions.travel, Travel::Walk);
+        assert!(settings.directions.avoid.ferries);
+        assert_eq!(settings.view, View::default());
+    }
+
+    #[test]
+    fn files_that_are_not_toml_are_read_as_far_as_possible() {
+        let (settings, bad) = open_damaged(
+            "style = \"quiet\"\nroute_service = \"\nwikipedia = \"\"\nnonsense\n\
+             [view]\nzoom = 9.0\ntilt = = 3",
+        );
+        assert_eq!(bad, ["route_service", "nonsense", "view.tilt"]);
+        assert_eq!(settings.style, MapStyle::Quiet);
+        assert_eq!(settings.wikipedia, "");
+        assert_eq!(settings.view.zoom, 9.0);
+    }
+
+    #[test]
+    fn a_wrong_entry_never_turns_a_service_on() {
+        for name in OPTIONAL_SERVICES {
+            let (settings, bad) = open_damaged(&format!("{name} = false"));
+            assert_eq!(bad, [name]);
+            let table = Table::try_from(settings).unwrap();
+            assert_eq!(table[name].as_str(), Some(""));
+        }
+        assert!(!open_damaged("keep_recent = \"no\"").0.keep_recent);
+    }
+
+    #[test]
+    fn entries_of_newer_versions_are_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        std::fs::write(&path, "future = [1, 2]\n[view]\nroll = 5\nzoom = 3.0").unwrap();
+        let (file, mut settings) = SettingsFile::open(path.clone());
+        assert_eq!(file.damage(), None);
+        settings.view.zoom = 4.0;
+        settings.interface_size = 1.15;
+        file.save(&settings).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("interface_size = 1.15\n"), "{saved}");
+        let table: Table = toml::from_str(&saved).unwrap();
+        assert_eq!(table["future"].as_array().unwrap().len(), 2);
+        assert_eq!(table["view"]["roll"].as_integer(), Some(5));
+        assert_eq!(SettingsFile::open(path).1, settings);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_can_be_opened(text in "[a-z_=\\[\\]\"'.0-9 \n{}#]{0,80}") {
+            understand(&text);
+        }
     }
 
     #[test]

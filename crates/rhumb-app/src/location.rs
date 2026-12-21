@@ -1,12 +1,9 @@
 //! Where the computer is, shown as a dot on the map.
 
 use crate::app::{App, Message};
-use crate::view::{OWN_WINDOW_CONTROLS, SEMIBOLD};
-use iced::widget::{column, container, row, space, text};
-use iced::{Border, Center, Color, Element, Fill, Padding, Shadow, Vector};
+use iced::widget::{container, space};
+use iced::{Border, Color, Element, Fill, Padding, Shadow, Vector};
 use rhumb_location::{Fix, Locator, Status};
-use rhumb_ui::icon::Icon;
-use rhumb_ui::{glass, icon_button};
 
 /// How close to a found position the map flies.
 const ZOOM: f64 = 16.0;
@@ -133,48 +130,12 @@ impl App {
     }
 
     /// Says why the position can't be shown.
-    pub fn location_problem(&self) -> Option<Element<'_, Message>> {
-        let tokens = self.tokens();
-        let problem = match self.location.as_ref()?.status {
-            Status::Denied => {
-                tr!("location-denied")
-            }
-            Status::Off => {
-                tr!("location-off")
-            }
-            Status::Unavailable => tr!("location-unavailable"),
-            Status::Waiting | Status::Found(_) => return None,
-        };
-        let content = row![
-            Icon::Info.view(17.0, tokens.negative),
-            column![
-                text(tr!("location"))
-                    .size(13)
-                    .font(SEMIBOLD)
-                    .color(tokens.text),
-                text(problem).size(12.5).color(tokens.text),
-            ]
-            .spacing(2)
-            .width(Fill),
-            icon_button(Icon::Close, 26.0, tokens, Message::Locate),
-        ]
-        .spacing(9)
-        .align_y(Center);
-        let notice = glass(
-            &self.glass,
-            12.0,
-            container(content).padding([9, 12]).width(340),
-        );
-        let top = if OWN_WINDOW_CONTROLS { 50.0 } else { 44.0 };
-        Some(
-            container(notice)
-                .center_x(Fill)
-                .padding(
-                    Padding::default()
-                        .top(top)
-                        .left(crate::finder::PANEL as f32),
-                )
-                .into(),
-        )
+    pub fn location_problem(&self) -> Option<&'static str> {
+        match self.location.as_ref()?.status {
+            Status::Denied => Some(tr!("location-denied")),
+            Status::Off => Some(tr!("location-off")),
+            Status::Unavailable => Some(tr!("location-unavailable")),
+            Status::Waiting | Status::Found(_) => None,
+        }
     }
 }

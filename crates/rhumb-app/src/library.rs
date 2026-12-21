@@ -7,6 +7,7 @@ use iced::widget::operation;
 use rhumb_geo::LonLat;
 use rhumb_services::Place;
 use rhumb_store::{Collection, Format, Imported, Library, Saved, Tint};
+use std::cell::Cell;
 use uuid::Uuid;
 
 /// The field for the note on a saved place.
@@ -68,6 +69,8 @@ pub struct Shelves {
     /// The note of the open place, as it is typed.
     pub note: String,
     pub notice: Option<Notice>,
+    /// Set when the library could not be read or changed, until the user is told.
+    pub failed: Cell<bool>,
 }
 
 /// The favourites or a collection, opened in the panel.
@@ -102,10 +105,15 @@ impl Notice {
     }
 }
 
-/// Logs a failure of the library, which should not stop the app.
-fn logged<T: Default>(result: Result<T, rhumb_store::Error>, doing: &str) -> T {
+/// Logs a failure of the library, which should not stop the app, and sets `failed`.
+fn logged<T: Default>(
+    failed: &Cell<bool>,
+    result: Result<T, rhumb_store::Error>,
+    doing: &str,
+) -> T {
     result.unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not {doing}");
+        tracing::error!(%error, "could not {doing}");
+        failed.set(true);
         T::default()
     })
 }
@@ -120,34 +128,53 @@ impl Shelves {
             choosing: false,
             note: String::new(),
             notice: None,
+            failed: Cell::new(false),
         };
         shelves.refresh();
         shelves
     }
 
     pub fn recent(&self) -> Vec<Place> {
-        logged(self.store.recent(), "read the recent places")
+        logged(&self.failed, self.store.recent(), "read the recent places")
     }
 
     pub fn add_recent(&self, place: &Place) {
-        logged(self.store.add_recent(place), "store a recent place");
+        logged(
+            &self.failed,
+            self.store.add_recent(place),
+            "store a recent place",
+        );
     }
 
     pub fn clear_recent(&self) {
-        logged(self.store.clear_recent(), "clear the recent places");
+        logged(
+            &self.failed,
+            self.store.clear_recent(),
+            "clear the recent places",
+        );
     }
 
     /// Reads everything that is shown again.
     fn refresh(&mut self) {
-        self.saved = logged(self.store.all_saved(), "read the saved places");
-        self.collections = logged(self.store.collections(), "read the collections");
+        self.saved = logged(
+            &self.failed,
+            self.store.all_saved(),
+            "read the saved places",
+        );
+        self.collections = logged(
+            &self.failed,
+            self.store.collections(),
+            "read the collections",
+        );
         let Some(shown) = &mut self.shown else {
             return;
         };
         shown.places = match shown.shelf {
-            Shelf::Favourites => logged(self.store.favourites(), "read the favourites"),
+            Shelf::Favourites => {
+                logged(&self.failed, self.store.favourites(), "read the favourites")
+            }
             Shelf::Collection(id) if self.collections.iter().any(|c| c.id == id) => {
-                logged(self.store.places_in(id), "read a collection")
+                logged(&self.failed, self.store.places_in(id), "read a collection")
             }
             Shelf::Collection(_) => {
                 self.shown = None;
@@ -245,7 +272,7 @@ impl App {
                     let library = &self.library;
                     let is_favourite = library.saved_for(&place).is_some_and(|s| s.favourite);
                     let result = library.store.set_favourite(&place, !is_favourite);
-                    logged(result, "change a favourite");
+                    logged(&self.library.failed, result, "change a favourite");
                 }
             }
             Message::ToggleChooser => self.library.choosing = !self.library.choosing,
@@ -255,11 +282,19 @@ impl App {
                     match library.saved_for(&place) {
                         Some(saved) if saved.collections.contains(&collection) => {
                             let result = library.store.remove_from(collection, saved.id);
-                            logged(result, "take a place out of a collection");
+                            logged(
+                                &self.library.failed,
+                                result,
+                                "take a place out of a collection",
+                            );
                         }
                         _ => {
                             let result = library.store.add_to(collection, &place);
-                            logged(result.map(drop), "add a place to a collection");
+                            logged(
+                                &self.library.failed,
+                                result.map(drop),
+                                "add a place to a collection",
+                            );
                         }
                     }
                 }
@@ -272,8 +307,14 @@ impl App {
                         city => city,
                     };
                     let created = library.store.create_collection(name, library.next_tint());
-                    if let Some(id) = logged(created.map(Some), "make a collection") {
-                        logged(library.store.add_to(id, &place).map(drop), "add a place");
+                    if let Some(id) =
+                        logged(&self.library.failed, created.map(Some), "make a collection")
+                    {
+                        logged(
+                            &self.library.failed,
+                            library.store.add_to(id, &place).map(drop),
+                            "add a place",
+                        );
                     }
                 }
             }
@@ -285,7 +326,11 @@ impl App {
                 });
                 if let Some(id) = saved {
                     let library = &mut self.library;
-                    logged(library.store.set_note(id, &library.note), "store a note");
+                    logged(
+                        &library.failed,
+                        library.store.set_note(id, &library.note),
+                        "store a note",
+                    );
                     let note = library.note.trim().to_owned();
                     let shown = library.shown.iter_mut().flat_map(|s| s.places.iter_mut());
                     for saved in library.saved.iter_mut().chain(shown) {
@@ -318,7 +363,9 @@ impl App {
             Message::CreateCollection => {
                 let library = &self.library;
                 let created = library.store.create_collection("", library.next_tint());
-                if let Some(id) = logged(created.map(Some), "make a collection") {
+                if let Some(id) =
+                    logged(&self.library.failed, created.map(Some), "make a collection")
+                {
                     self.library.refresh();
                     task = self.shelve(Message::Show(Shelf::Collection(id)));
                     return Task::batch([task, self.shelve(Message::StartRename)]);
@@ -349,7 +396,7 @@ impl App {
                         (shown.shelf, shown.renaming.take())
                 {
                     let result = self.library.store.rename_collection(id, &name);
-                    logged(result, "rename a collection");
+                    logged(&self.library.failed, result, "rename a collection");
                 }
             }
             Message::SetTint(tint) => {
@@ -358,7 +405,11 @@ impl App {
                     ..
                 }) = self.library.shown
                 {
-                    logged(self.library.store.set_tint(id, tint), "change a colour");
+                    logged(
+                        &self.library.failed,
+                        self.library.store.set_tint(id, tint),
+                        "change a colour",
+                    );
                 }
             }
             Message::Remove(saved) => {
@@ -371,7 +422,7 @@ impl App {
                         },
                         Shelf::Collection(id) => library.store.remove_from(id, saved),
                     };
-                    logged(result, "remove a place");
+                    logged(&self.library.failed, result, "remove a place");
                 }
             }
             Message::AskDelete | Message::CancelDelete => {
@@ -386,6 +437,7 @@ impl App {
                 }) = self.library.shown
                 {
                     logged(
+                        &self.library.failed,
                         self.library.store.delete_collection(id),
                         "delete a collection",
                     );
@@ -475,6 +527,7 @@ impl App {
         imported.name = imported.name.or_else(|| Some(stem.to_owned()));
         let tint = self.library.next_tint();
         let Some(id) = logged(
+            &self.library.failed,
             self.library.store.add_imported(&imported, tint).map(Some),
             "import places",
         ) else {

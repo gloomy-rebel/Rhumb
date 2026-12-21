@@ -347,6 +347,12 @@ impl App {
         if let Message::Open = message {
             return self.open_directions();
         }
+        // The panels come back after a picture even if the directions were closed meanwhile.
+        match message {
+            Message::Capture(name) => return Self::capture(name),
+            Message::Shot(name, shot) => return self.shot(name, shot),
+            _ => {}
+        }
         let Some(directions) = &mut self.directions else {
             return Task::none();
         };
@@ -451,8 +457,7 @@ impl App {
             }
             Message::ChooseLeg(leg) => self.choose_leg(leg),
             Message::Export(export) => return self.export_route(export),
-            Message::Capture(name) => return Self::capture(name),
-            Message::Shot(name, shot) => return self.shot(name, shot),
+            Message::Capture(_) | Message::Shot(..) => {}
             Message::Exported(result) => self.export_done(result),
             // Answers that came too late.
             Message::Found(..)

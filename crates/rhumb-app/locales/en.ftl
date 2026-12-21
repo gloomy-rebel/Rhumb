@@ -243,3 +243,13 @@ download-area = Download this area
 frame-area = Move and zoom the map to frame it.
 less-than-tenth = Less than 0.1 MB
 thousands-separator = { "," }
+
+problem = Something went wrong
+settings-damaged = Some settings could not be understood and are not used: { $names }. Changes to the settings will not be saved until the file is corrected: { $file }
+settings-unreadable = The settings could not be read, so the usual ones are used. Changes to them will not be saved. The file is { $file }
+settings-not-saved = The settings could not be saved to { $file }
+library-newer = Your favourites and collections were saved by a newer version of Rhumb. This version can't open them, and places you save now will be lost when you close Rhumb. The file was left alone: { $file }
+library-damaged = Your favourites and collections could not be opened. Places you save now will be lost when you close Rhumb. The file was left alone: { $file }
+library-failed = Your saved places could not be read or changed. The last change may not have been saved.
+areas-newer = Your downloaded areas were made by a newer version of Rhumb and can't be used in this one. The file was left alone: { $file }
+areas-damaged = Your downloaded areas could not be opened, and new ones can't be downloaded. The file was left alone: { $file }

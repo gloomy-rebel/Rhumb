@@ -243,3 +243,13 @@ download-area = Télécharger cette zone
 frame-area = Déplacez et zoomez la carte pour la cadrer.
 less-than-tenth = Moins de 0,1 Mo
 thousands-separator = { "\u202F" }
+
+problem = Un problème est survenu
+settings-damaged = Certains réglages n’ont pas été compris et ne sont pas utilisés : { $names }. Les changements de réglages ne seront pas enregistrés tant que le fichier n’est pas corrigé : { $file }
+settings-unreadable = Les réglages n’ont pas pu être lus ; ceux par défaut sont utilisés, et leurs changements ne seront pas enregistrés. Le fichier est { $file }
+settings-not-saved = Les réglages n’ont pas pu être enregistrés dans { $file }
+library-newer = Vos favoris et collections ont été enregistrés par une version plus récente de Rhumb. Cette version ne peut pas les ouvrir, et les lieux enregistrés maintenant seront perdus à la fermeture. Le fichier n’a pas été modifié : { $file }
+library-damaged = Vos favoris et collections n’ont pas pu être ouverts. Les lieux enregistrés maintenant seront perdus à la fermeture de Rhumb. Le fichier n’a pas été modifié : { $file }
+library-failed = Vos lieux enregistrés n’ont pas pu être lus ou modifiés. Le dernier changement n’a peut-être pas été enregistré.
+areas-newer = Vos zones téléchargées viennent d’une version plus récente de Rhumb et ne sont pas utilisables dans celle-ci. Le fichier n’a pas été modifié : { $file }
+areas-damaged = Vos zones téléchargées n’ont pas pu être ouvertes, et il est impossible d’en télécharger de nouvelles. Le fichier n’a pas été modifié : { $file }

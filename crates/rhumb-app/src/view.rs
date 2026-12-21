@@ -47,8 +47,8 @@ impl App {
         if self.is_offline() && !self.offline.choosing {
             layers = layers.push(self.offline_notice());
         }
-        if let Some(problem) = self.location_problem() {
-            layers = layers.push(problem);
+        if let Some(problems) = self.problem_cards() {
+            layers = layers.push(problems);
         }
         if OWN_WINDOW_CONTROLS {
             layers = layers.push(self.title_bar());
@@ -291,6 +291,54 @@ impl App {
             .center_x(Fill)
             .padding(iced::padding::top(TITLE_BAR + 6.0).left(crate::finder::PANEL as f32))
             .into()
+    }
+
+    /// Says what is wrong with the files of the user, and why the position can't be shown.
+    fn problem_cards(&self) -> Option<Element<'_, Message>> {
+        let file = self.problems.first();
+        let file =
+            file.map(|text| self.problem_card(tr!("problem"), text, Message::DismissProblem));
+        let location = self.location_problem();
+        let location =
+            location.map(|text| self.problem_card(tr!("location"), text, Message::Locate));
+        if file.is_none() && location.is_none() {
+            return None;
+        }
+        let top = if OWN_WINDOW_CONTROLS { 50.0 } else { 44.0 };
+        let cards = column![file, location].spacing(8);
+        Some(
+            container(cards)
+                .center_x(Fill)
+                .padding(iced::padding::top(top).left(crate::finder::PANEL as f32))
+                .into(),
+        )
+    }
+
+    fn problem_card<'a>(
+        &'a self,
+        title: &'a str,
+        problem: &'a str,
+        close: Message,
+    ) -> Element<'a, Message> {
+        let tokens = self.tokens();
+        let content = row![
+            Icon::Info.view(17.0, tokens.negative),
+            column![
+                text(title).size(13).font(SEMIBOLD).color(tokens.text),
+                text(problem)
+                    .size(12.5)
+                    .color(tokens.text)
+                    // Paths of files have few places to break.
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(2)
+            .width(Fill),
+            icon_button(Icon::Close, 26.0, tokens, close),
+        ]
+        .spacing(9)
+        .align_y(Center);
+        let content = container(content).padding([9, 12]).width(340);
+        glass(&self.glass, 12.0, content)
     }
 
     fn title_bar(&self) -> Element<'_, Message> {

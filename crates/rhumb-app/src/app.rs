@@ -8,7 +8,7 @@ use crate::library::{self, Shelves};
 use crate::location::Location;
 use crate::map_view::Input;
 use crate::offline::{self, Offline};
-use crate::settings::{MapStyle, Settings, SettingsFile, View};
+use crate::settings::{Damage, MapStyle, Settings, SettingsFile, View};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use iced::futures::stream;
@@ -34,6 +34,8 @@ const SWIVEL_SPEED: f64 = 0.008;
 const TILT_3D: f64 = std::f64::consts::FRAC_PI_4;
 /// How long a new view has to wait before it is written to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
+/// The widest and highest a tile of imagery or terrain may be, in pixels.
+const MAX_PICTURE: u32 = 2048;
 /// How Rhumb introduces itself to the services it uses.
 const USER_AGENT: &str = concat!("Rhumb/", env!("CARGO_PKG_VERSION"));
 /// Where the people behind Rhumb can be reached. Some services ask for it.
@@ -72,6 +74,8 @@ pub enum Message {
     ChooseStyle(MapStyle),
     OpenLink(&'static str),
     Window(WindowAction),
+    /// Stops showing the first of the problems.
+    DismissProblem,
     CloseRequested(window::Id),
 }
 
@@ -124,6 +128,8 @@ pub struct App {
     /// Missing when hill shading is turned off.
     terrain: Option<TileLoader<ImageTile>>,
     settings_file: SettingsFile,
+    /// Problems with the files of the user, until they are dismissed.
+    pub problems: Vec<String>,
     /// Keeps downloads running for as long as the app does.
     _runtime: Runtime,
 }
@@ -168,16 +174,43 @@ impl App {
             url: settings.map_service.clone(),
             user_agent: user_agent(),
         };
-        let library = match Library::open(&folders.data_dir().join("library.sqlite3")) {
+        let mut problems = Vec::new();
+        let file = settings_file.path().display().to_string();
+        match settings_file.damage() {
+            Some(Damage::Unreadable) => problems.push(tr!("settings-unreadable", file = file)),
+            Some(Damage::Entries(names)) => {
+                problems.push(tr!(
+                    "settings-damaged",
+                    names = names.join(", "),
+                    file = file
+                ));
+            }
+            None => {}
+        }
+        let path = folders.data_dir().join("library.sqlite3");
+        let library = match Library::open(&path) {
             Ok(library) => library,
             Err(error) => {
                 tracing::error!(%error, "places will be forgotten when Rhumb closes");
+                let file = path.display().to_string();
+                problems.push(match error {
+                    rhumb_store::Error::TooNew => tr!("library-newer", file = file),
+                    _ => tr!("library-damaged", file = file),
+                });
                 Library::in_memory()?
             }
         };
         let finder = Finder::new(&settings, &user_agent(), &language)?;
-        let areas = Areas::open(&folders.data_dir().join("offline.sqlite3"))
-            .inspect_err(|error| tracing::error!(%error, "areas can't be downloaded"))
+        let path = folders.data_dir().join("offline.sqlite3");
+        let areas = Areas::open(&path)
+            .inspect_err(|error| {
+                tracing::error!(%error, "areas can't be downloaded");
+                let file = path.display().to_string();
+                problems.push(match error {
+                    rhumb_tiles::Error::TooNew => tr!("areas-newer", file = file),
+                    _ => tr!("areas-damaged", file = file),
+                });
+            })
             .ok()
             .map(Arc::new);
         let mut map_source = Source::new(config, cache)?;
@@ -238,6 +271,7 @@ impl App {
             terrain,
             settings,
             settings_file,
+            problems,
             _runtime: runtime,
         };
         let mut app = app;
@@ -311,10 +345,18 @@ impl App {
             }
             Message::OpenLink(url) => self.open_page(url),
             Message::Window(action) => return window_action(action),
+            Message::DismissProblem => {
+                if !self.problems.is_empty() {
+                    self.problems.remove(0);
+                }
+            }
             Message::CloseRequested(id) => {
                 self.save();
                 return window::close(id);
             }
+        }
+        if self.library.failed.take() {
+            self.report(tr!("library-failed").to_owned());
         }
         self.refresh();
         task
@@ -557,7 +599,16 @@ impl App {
     pub fn save(&mut self) {
         self.settings.view = View::from(&self.camera);
         if let Err(error) = self.settings_file.save(&self.settings) {
-            tracing::warn!(%error, "could not save the settings");
+            tracing::error!(%error, "could not save the settings");
+            let file = self.settings_file.path().display().to_string();
+            self.report(tr!("settings-not-saved", file = file));
+        }
+    }
+
+    /// Shows a problem, unless it is shown already.
+    fn report(&mut self, problem: String) {
+        if !self.problems.contains(&problem) {
+            self.problems.push(problem);
         }
     }
 
@@ -642,14 +693,25 @@ where
     }
 }
 
+/// Reads a picture, unless it is larger than every graphics card accepts.
+fn read_picture(data: &[u8]) -> Result<image::RgbaImage, rhumb_tiles::Error> {
+    let unreadable = |error: image::ImageError| rhumb_tiles::Error::Decode(error.to_string());
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .map_err(rhumb_tiles::Error::Io)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PICTURE);
+    limits.max_image_height = Some(MAX_PICTURE);
+    reader.limits(limits);
+    Ok(reader.decode().map_err(unreadable)?.into_rgba8())
+}
+
 /// Reads a tile of elevations and shades its hills.
 fn decode_terrain(id: TileId, data: &[u8]) -> Result<ImageTile, rhumb_tiles::Error> {
     if data.is_empty() {
         return Ok(ImageTile::empty());
     }
-    let heights = image::load_from_memory(data)
-        .map_err(|error| rhumb_tiles::Error::Decode(error.to_string()))?
-        .to_rgba8();
+    let heights = read_picture(data)?;
     let (width, height) = heights.dimensions();
     Ok(shade_terrarium(id, width, height, heights.as_raw()))
 }
@@ -659,9 +721,7 @@ fn decode_image(data: &[u8]) -> Result<ImageTile, rhumb_tiles::Error> {
     if data.is_empty() {
         return Ok(ImageTile::empty());
     }
-    let picture = image::load_from_memory(data)
-        .map_err(|error| rhumb_tiles::Error::Decode(error.to_string()))?
-        .to_rgba8();
+    let picture = read_picture(data)?;
     let (width, height) = picture.dimensions();
     Ok(ImageTile::new(width, height, picture.into_raw()))
 }
