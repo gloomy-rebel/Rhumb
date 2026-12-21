@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/daylight.jpg" width="860" alt="Lower Manhattan in the Daylight style">
+  <img src="docs/images/daylight.png" width="860" alt="Lower Manhattan in the Daylight style">
 </p>
 
 A *rhumb line* is a course that keeps a constant compass bearing. On the kind of map
@@ -47,37 +47,37 @@ Rhumb draws, it is simply a straight line.
   without a connection.
 
 <p align="center">
-  <img src="docs/images/midnight.jpg" width="425" alt="Paris in the Midnight style">
-  <img src="docs/images/quiet.jpg" width="425" alt="Tokyo in the Quiet style">
+  <img src="docs/images/midnight.png" width="425" alt="Paris in the Midnight style">
+  <img src="docs/images/quiet.png" width="425" alt="Tokyo in the Quiet style">
 </p>
 
 <p align="center">
-  <img src="docs/images/directions.jpg" width="860" alt="Three routes from Berlin to Potsdam">
+  <img src="docs/images/directions.png" width="860" alt="Three routes from Berlin to Potsdam">
 </p>
 
 <p align="center">
-  <img src="docs/images/transit.jpg" width="860" alt="Journeys by train and bus from Berlin to Potsdam">
+  <img src="docs/images/transit.png" width="860" alt="Journeys by train and bus from Berlin to Potsdam">
 </p>
 
 <p align="center">
-  <img src="docs/images/search.jpg" width="860" alt="Search results in Berlin">
+  <img src="docs/images/search.png" width="860" alt="Search results in Berlin">
 </p>
 
 <p align="center">
-  <img src="docs/images/library.jpg" width="860" alt="A favourite with a note, in the dark style">
+  <img src="docs/images/library.png" width="860" alt="A favourite with a note, in the dark style">
 </p>
 
 <p align="center">
-  <img src="docs/images/satellite.jpg" width="860" alt="San Francisco in the Hybrid style">
+  <img src="docs/images/satellite.png" width="860" alt="San Francisco in the Hybrid style">
 </p>
 
 <p align="center">
-  <img src="docs/images/3d.jpg" width="860" alt="Midtown Manhattan tilted, with buildings in 3D">
+  <img src="docs/images/3d.png" width="860" alt="Midtown Manhattan tilted, with buildings in 3D">
 </p>
 
 <p align="center">
-  <img src="docs/images/terrain.jpg" width="425" alt="Shaded mountains around Zermatt">
-  <img src="docs/images/globe.jpg" width="425" alt="Europe and Africa on the globe">
+  <img src="docs/images/terrain.png" width="425" alt="Shaded mountains around Zermatt">
+  <img src="docs/images/globe.png" width="425" alt="Europe and Africa on the globe">
 </p>
 
 ## Status
