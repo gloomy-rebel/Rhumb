@@ -4,6 +4,18 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased
+
+### Added
+
+- Journeys by public transport, with changes, line colours, platforms and live delays.
+- Leave now, leave at or arrive by a time, which is chosen on the clocks at the start.
+- Earlier and later journeys.
+- The legs of a journey are drawn on the map in the colours of their lines, and walks as
+  dots.
+- Stations and stops show their next departures.
+- A setting to replace or turn off the public transport service.
+
 ## [0.3.0] - Unreleased
 
 ### Added
