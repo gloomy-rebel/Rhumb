@@ -482,6 +482,45 @@ mod tests {
         assert_eq!(SettingsFile::open(path).1, settings);
     }
 
+    /// The settings are fixed from 1.0.0 on. New ones may be added here, but none renamed or
+    /// taken away. They are described in `docs/FILES.md`.
+    #[test]
+    fn the_format_stays_the_same() {
+        let text = r#"style = "hybrid"
+map_service = "a"
+imagery_service = "b"
+terrain_service = "c"
+search_service = "d"
+details_service = "e"
+route_service = "f"
+transit_service = "g"
+wikipedia = "h"
+search_while_typing = true
+keep_recent = false
+reduce_motion = true
+interface_size = 1.15
+language = "de"
+
+[directions]
+travel = "cycle"
+
+[directions.avoid]
+tolls = true
+highways = true
+ferries = true
+
+[view]
+longitude = 1.0
+latitude = 2.0
+zoom = 3.0
+bearing = 4.0
+tilt = 5.0
+"#;
+        let (settings, unknown, bad) = understand(text);
+        assert!(unknown.is_empty() && bad.is_empty(), "{unknown:?} {bad:?}");
+        assert_eq!(toml::to_string_pretty(&settings).unwrap(), text);
+    }
+
     /// Opens a file with `text` and checks that saving leaves it alone.
     fn open_damaged(text: &str) -> (Settings, Vec<String>) {
         let folder = tempfile::tempdir().unwrap();

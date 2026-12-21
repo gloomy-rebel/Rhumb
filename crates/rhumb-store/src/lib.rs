@@ -568,6 +568,53 @@ mod tests {
         assert_eq!(names(&library)[0], "69");
     }
 
+    /// The format is fixed from 1.0.0 on and described in `docs/FILES.md`.
+    #[test]
+    fn the_format_stays_the_same() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"CREATE TABLE recent (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    key TEXT NOT NULL UNIQUE, place TEXT NOT NULL);
+                CREATE TABLE saved (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE,
+                    place TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', favourite INTEGER);
+                CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    tint TEXT NOT NULL);
+                CREATE TABLE member (
+                    collection TEXT NOT NULL REFERENCES collection (id) ON DELETE CASCADE,
+                    saved TEXT NOT NULL REFERENCES saved (id) ON DELETE CASCADE,
+                    PRIMARY KEY (collection, saved));
+                INSERT INTO collection VALUES
+                    ('83303ef6-a1cd-46b8-878b-b706cf8d8342', 'Berlin', 'teal');
+                PRAGMA user_version = 2;"#,
+            )
+            .unwrap();
+        let text = r#"{"name":"Brandenburg Gate","kind":"Gate","position":{"lon":13.3777034,"lat":52.5162699},"address":{"house_number":"1","street":"Pariser Platz","postcode":"10117","district":"Mitte","city":"Berlin","state":"","country":"Germany","country_code":"DE"},"extent":[{"lon":13.3775798,"lat":52.5164328},{"lon":13.3778251,"lat":52.516117}],"osm":{"kind":"way","id":518071791}}"#;
+        let id = "83303ef6-a1cd-46b8-878b-b706cf8d8341";
+        connection
+            .execute(
+                "INSERT INTO saved VALUES (?1, 'Brandenburg Gate@52.516,13.378', ?2, 'Early', 1)",
+                [id, text],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO member VALUES ('83303ef6-a1cd-46b8-878b-b706cf8d8342', ?1)",
+                [id],
+            )
+            .unwrap();
+
+        let library = Library::new(connection).unwrap();
+        let saved = library.all_saved().unwrap().remove(0);
+        assert_eq!(saved.place.address.city, "Berlin");
+        assert_eq!((&*saved.note, saved.favourite), ("Early", true));
+        assert_eq!(serde_json::to_string(&saved.place).unwrap(), text);
+        assert_eq!(key(&saved.place), "Brandenburg Gate@52.516,13.378");
+        let collections = library.collections().unwrap();
+        assert_eq!(collections[0].tint, Tint::Teal);
+        assert_eq!(saved.collections, [collections[0].id]);
+    }
+
     #[test]
     fn damaged_libraries_are_left_alone() {
         let folder = tempfile::tempdir().unwrap();
