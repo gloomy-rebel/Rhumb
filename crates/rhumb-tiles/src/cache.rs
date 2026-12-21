@@ -19,10 +19,32 @@ pub struct Cached {
 }
 
 impl Cache {
+    /// Opens the cache, or starts it afresh if the file is damaged. Everything in it can be
+    /// downloaded again.
     pub fn open(path: &Path, max_bytes: i64) -> Result<Self, Error> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        match Self::open_file(path, max_bytes) {
+            Err(Error::Cache(error)) if is_damage(&error) => {
+                tracing::warn!(%error, "the tile cache is damaged and starts afresh");
+                for ending in ["", "-wal", "-shm"] {
+                    let mut file = path.as_os_str().to_owned();
+                    file.push(ending);
+                    match std::fs::remove_file(&file) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(error.into());
+                        }
+                        _ => {}
+                    }
+                }
+                Self::open_file(path, max_bytes)
+            }
+            result => result,
+        }
+    }
+
+    fn open_file(path: &Path, max_bytes: i64) -> Result<Self, Error> {
         let cache = Self::new(Connection::open(path)?, max_bytes)?;
         cache.prune()?;
         Ok(cache)
@@ -103,9 +125,26 @@ fn now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
+fn is_damage(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_cache_starts_afresh() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tiles.sqlite3");
+        std::fs::write(&path, [7; 5000]).unwrap();
+        let cache = Cache::open(&path, 1000).unwrap();
+        cache.put("a", b"tile").unwrap();
+        assert!(cache.get("a").unwrap().is_some());
+    }
 
     #[test]
     fn survives_reopening() {

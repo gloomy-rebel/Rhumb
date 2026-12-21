@@ -27,6 +27,8 @@ pub enum Error {
     Cache(#[from] rusqlite::Error),
     #[error("unreadable tile: {0}")]
     Decode(String),
+    #[error("these areas were downloaded by a newer version of Rhumb")]
+    TooNew,
     #[error("there is nowhere to keep downloaded areas")]
     NoAreas,
     #[error("file access failed: {0}")]

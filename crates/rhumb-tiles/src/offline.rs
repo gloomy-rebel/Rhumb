@@ -8,6 +8,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// The layout of the file. Versions before 0.9.1 did not write it down.
+const VERSION: i64 = 1;
+
 /// The layers whose names can be searched, and what to call their features.
 const NAMED_LAYERS: [(&str, Option<&str>); 7] = [
     ("place", None),
@@ -81,6 +84,10 @@ impl Areas {
 
     fn new(connection: Connection) -> Result<Self, Error> {
         connection.busy_timeout(Duration::from_secs(2))?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > VERSION {
+            return Err(Error::TooNew);
+        }
         connection.execute_batch(
             "PRAGMA auto_vacuum = INCREMENTAL;
              PRAGMA journal_mode = WAL;
@@ -111,6 +118,9 @@ impl Areas {
                  tokenize = 'unicode61 remove_diacritics 2'
              );",
         )?;
+        if version < VERSION {
+            connection.pragma_update(None, "user_version", VERSION)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -499,6 +509,29 @@ fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::{Feature, Layer};
+
+    #[test]
+    fn files_without_a_version_are_kept_and_newer_ones_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("offline.sqlite3");
+        let corners = [LonLat::new(13.0, 52.0), LonLat::new(13.1, 52.1)];
+        Areas::open(&path)
+            .unwrap()
+            .create("Potsdam", corners)
+            .unwrap();
+        let version = |version: i64| {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+        };
+        version(0);
+        assert_eq!(Areas::open(&path).unwrap().list().unwrap().len(), 1);
+        version(VERSION + 1);
+        assert!(matches!(Areas::open(&path), Err(Error::TooNew)));
+        version(VERSION);
+        assert_eq!(Areas::open(&path).unwrap().list().unwrap().len(), 1);
+    }
 
     fn name(text: &str, lon: f64, lat: f64) -> Name {
         Name {

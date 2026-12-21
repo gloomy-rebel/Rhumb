@@ -255,7 +255,11 @@ impl Source {
         let (cache, areas, wanted) = (self.cache.clone(), self.areas.clone(), key.clone());
         let stored = blocking(move || {
             let cached = match cache {
-                Some(cache) => cache.get(&wanted)?,
+                // A cache that fails must not hide the downloaded areas.
+                Some(cache) => cache.get(&wanted).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not read the tile cache");
+                    None
+                }),
                 None => None,
             };
             match (cached, areas) {
