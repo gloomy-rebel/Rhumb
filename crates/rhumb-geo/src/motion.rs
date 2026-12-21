@@ -13,6 +13,7 @@ const REST_SPEED: f64 = 8.0;
 pub struct Motion {
     zoom: Option<(f64, DVec2)>,
     bearing: Option<f64>,
+    pitch: Option<f64>,
     velocity: DVec2,
     flight: Option<Flight>,
     /// When set, every change happens at once.
@@ -31,6 +32,7 @@ impl Motion {
     pub fn is_active(&self) -> bool {
         self.zoom.is_some()
             || self.bearing.is_some()
+            || self.pitch.is_some()
             || self.velocity != DVec2::ZERO
             || self.flight.is_some()
     }
@@ -55,6 +57,16 @@ impl Motion {
 
     pub fn turn_to(&mut self, bearing: f64) {
         self.bearing = Some(normalise_angle(bearing));
+    }
+
+    /// Tilts to `pitch` radians from looking straight down.
+    pub fn tilt_to(&mut self, pitch: f64) {
+        self.pitch = Some(pitch.clamp(0.0, crate::MAX_PITCH));
+    }
+
+    /// The tilt the camera is heading for.
+    pub fn target_pitch(&self, camera: &Camera) -> f64 {
+        self.pitch.unwrap_or(camera.pitch)
     }
 
     /// Lets go of the map while it moves at `velocity` pixels per second.
@@ -110,9 +122,22 @@ impl Motion {
             }
         }
 
+        if let Some(target) = self.pitch {
+            let remaining = target - camera.pitch;
+            let arrived = remaining.abs() < 0.001;
+            camera.pitch = if arrived {
+                target
+            } else {
+                camera.pitch + remaining * blend
+            };
+            if arrived {
+                self.pitch = None;
+            }
+        }
+
         if self.velocity != DVec2::ZERO {
             let decay = (-FRICTION * seconds).exp();
-            camera.pan(self.velocity * (1.0 - decay) / FRICTION);
+            camera.pan(self.velocity * (1.0 - decay) / FRICTION, viewport);
             self.velocity *= decay;
             if self.velocity.length() < REST_SPEED {
                 self.velocity = DVec2::ZERO;

@@ -8,6 +8,7 @@ mod flight;
 mod motion;
 mod plus_code;
 mod position;
+mod projection;
 mod tile;
 mod units;
 
@@ -15,6 +16,7 @@ pub use camera::{Camera, MAX_ZOOM, Viewport};
 pub use motion::Motion;
 pub use plus_code::{parse_plus_code, plus_code};
 pub use position::parse_position;
+pub use projection::{FIELD_OF_VIEW, MAX_PITCH, Projection, globe_amount};
 pub use tile::{TileId, UnwrappedTile};
 pub use units::{ScaleBar, Units, scale_bar};
 
