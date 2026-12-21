@@ -46,6 +46,9 @@ pub enum Icon {
     SharpRight,
     UturnLeft,
     UturnRight,
+    Transit,
+    Bus,
+    Tram,
 }
 
 impl Icon {
@@ -96,6 +99,9 @@ impl Icon {
             Self::SharpRight => artwork!("sharp-right"),
             Self::UturnLeft => artwork!("uturn-left"),
             Self::UturnRight => artwork!("uturn-right"),
+            Self::Transit => artwork!("transit"),
+            Self::Bus => artwork!("bus"),
+            Self::Tram => artwork!("tram"),
         }
     }
 
