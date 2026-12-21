@@ -14,7 +14,7 @@ const DESCRIPTION_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// Where tiles come from.
 #[derive(Debug, Clone)]
 pub struct SourceConfig {
-    /// Address of a TileJSON document.
+    /// Address of a TileJSON document, or of the tiles themselves with `{z}`, `{x}` and `{y}`.
     pub url: String,
     pub user_agent: String,
 }
@@ -68,6 +68,9 @@ impl Source {
         self.template
             .get_or_try_init(|| async {
                 let url = &self.config.url;
+                if url.contains("{z}") {
+                    return Ok(url.clone());
+                }
                 let data = self
                     .through_cache(url.clone(), DESCRIPTION_FRESH, self.download(url))
                     .await?;
@@ -187,6 +190,21 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(source.tile(TileId::new(3, 4, 2)).await.unwrap(), b"tile");
         }
+    }
+
+    #[tokio::test]
+    async fn tiles_can_be_addressed_directly() {
+        let server = MockServer::start().await;
+        Mock::given(path("/imagery/3/2/4.jpg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"jpeg"))
+            .mount(&server)
+            .await;
+        let config = SourceConfig {
+            url: format!("{}/imagery/{{z}}/{{y}}/{{x}}.jpg", server.uri()),
+            user_agent: "test".into(),
+        };
+        let source = Source::new(config, None).unwrap();
+        assert_eq!(source.tile(TileId::new(3, 4, 2)).await.unwrap(), b"jpeg");
     }
 
     #[tokio::test]

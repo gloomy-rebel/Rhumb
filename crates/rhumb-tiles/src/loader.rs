@@ -17,7 +17,7 @@ pub struct Loaded<T> {
     pub value: T,
 }
 
-type Prepare<T> = dyn Fn(TileId, &VectorTile) -> T + Send + Sync;
+type Prepare<T> = dyn Fn(TileId, &[u8]) -> Result<T, Error> + Send + Sync;
 
 /// Loads tiles in the background and prepares them on worker threads.
 pub struct TileLoader<T> {
@@ -46,11 +46,22 @@ struct Failure {
 }
 
 impl<T: Send + 'static> TileLoader<T> {
-    /// Creates a loader and the channel on which finished tiles arrive.
+    /// Creates a loader of vector tiles and the channel on which finished tiles arrive.
     pub fn new(
         runtime: Handle,
         source: Source,
         prepare: impl Fn(TileId, &VectorTile) -> T + Send + Sync + 'static,
+    ) -> (Self, mpsc::UnboundedReceiver<Loaded<T>>) {
+        Self::raw(runtime, source, move |id, data| {
+            VectorTile::decode(data).map(|tile| prepare(id, &tile))
+        })
+    }
+
+    /// Creates a loader of tiles of any kind, such as images, that `prepare` reads.
+    pub fn raw(
+        runtime: Handle,
+        source: Source,
+        prepare: impl Fn(TileId, &[u8]) -> Result<T, Error> + Send + Sync + 'static,
     ) -> (Self, mpsc::UnboundedReceiver<Loaded<T>>) {
         let (finished, receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
@@ -109,11 +120,9 @@ impl<T: Send + 'static> Shared<T> {
         };
         let worker = Arc::clone(&self);
         let result = match result {
-            Ok(data) => tokio::task::spawn_blocking(move || {
-                VectorTile::decode(&data).map(|tile| (worker.prepare)(id, &tile))
-            })
-            .await
-            .unwrap_or_else(|error| Err(Error::Decode(error.to_string()))),
+            Ok(data) => tokio::task::spawn_blocking(move || (worker.prepare)(id, &data))
+                .await
+                .unwrap_or_else(|error| Err(Error::Decode(error.to_string()))),
             Err(error) => Err(error),
         };
 
