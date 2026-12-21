@@ -149,6 +149,71 @@ fn export_gpx(name: &str, places: &[Saved]) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+/// A way from place to place, as directions show it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Way {
+    pub name: String,
+    /// The start, the places on the way and the destination.
+    pub stops: Vec<(String, LonLat)>,
+    /// The line to follow.
+    pub path: Vec<LonLat>,
+    /// What to do, and where.
+    pub instructions: Vec<(String, LonLat)>,
+}
+
+/// Writes a way to a GPX file: its stops as waypoints, its line as a track, and its
+/// instructions as a route, which devices can read out.
+pub fn export_way(way: &Way) -> Result<Vec<u8>, Error> {
+    let point = |position: LonLat| -> Result<Waypoint, Error> {
+        Ok(Waypoint::new(
+            GeometryValue::new_point([position.lon, position.lat]).try_into()?,
+        ))
+    };
+    let named = |name: &str, position: LonLat| -> Result<Waypoint, Error> {
+        let mut waypoint = point(position)?;
+        waypoint.name = Some(name.to_owned()).filter(|name| !name.is_empty());
+        Ok(waypoint)
+    };
+    let mut track = gpx::Track::new();
+    track.name = Some(way.name.clone());
+    track.segments.push(gpx::TrackSegment {
+        points: way
+            .path
+            .iter()
+            .map(|&p| point(p))
+            .collect::<Result<_, _>>()?,
+    });
+    let mut route = gpx::Route::new();
+    route.name = Some(way.name.clone());
+    route.points = way
+        .instructions
+        .iter()
+        .map(|(text, position)| named(text, *position))
+        .collect::<Result<_, _>>()?;
+    let gpx = Gpx {
+        version: GpxVersion::Gpx11,
+        creator: Some("Rhumb".to_owned()),
+        metadata: Some(Metadata {
+            name: Some(way.name.clone()),
+            ..Metadata::default()
+        }),
+        waypoints: way
+            .stops
+            .iter()
+            .map(|(name, position)| named(name, *position))
+            .collect::<Result<_, _>>()?,
+        tracks: vec![track],
+        routes: if route.points.is_empty() {
+            Vec::new()
+        } else {
+            vec![route]
+        },
+    };
+    let mut bytes = Vec::new();
+    gpx::write(&gpx, &mut bytes)?;
+    Ok(bytes)
+}
+
 fn import_gpx(content: &[u8]) -> Result<Imported, Error> {
     let gpx = gpx::read(content)?;
     let mut imported = Imported {
@@ -283,6 +348,37 @@ fn place_from(position: LonLat, properties: &JsonObject) -> (Place, String) {
 mod tests {
     use super::*;
     use crate::{Library, Tint};
+
+    #[test]
+    fn ways_become_tracks_that_other_apps_read() {
+        let way = Way {
+            name: "Berlin to Potsdam".into(),
+            stops: vec![
+                ("Berlin".into(), LonLat::new(13.4, 52.52)),
+                ("Potsdam".into(), LonLat::new(13.06, 52.4)),
+            ],
+            path: vec![
+                LonLat::new(13.4, 52.52),
+                LonLat::new(13.2, 52.45),
+                LonLat::new(13.06, 52.4),
+            ],
+            instructions: vec![("Turn right onto A 115".into(), LonLat::new(13.2, 52.45))],
+        };
+        let bytes = export_way(&way).unwrap();
+        let read = gpx::read(bytes.as_slice()).unwrap();
+        assert_eq!(
+            read.metadata.unwrap().name.as_deref(),
+            Some("Berlin to Potsdam")
+        );
+        assert_eq!(read.waypoints.len(), 2);
+        assert_eq!(read.tracks[0].segments[0].points.len(), 3);
+        let turn = &read.routes[0].points[0];
+        assert_eq!(turn.name.as_deref(), Some("Turn right onto A 115"));
+        assert_eq!((turn.point().x(), turn.point().y()), (13.2, 52.45));
+        // Rhumb's own import takes the stops and leaves the line alone.
+        let imported = import(&bytes).unwrap();
+        assert_eq!((imported.places.len(), imported.skipped), (2, 2));
+    }
 
     fn library_with_places() -> (Library, uuid::Uuid) {
         let library = Library::in_memory().unwrap();

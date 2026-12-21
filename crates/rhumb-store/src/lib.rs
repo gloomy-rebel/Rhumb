@@ -2,7 +2,7 @@
 
 mod files;
 
-pub use files::{Format, Imported, export, import};
+pub use files::{Format, Imported, Way, export, export_way, import};
 
 use rhumb_services::Place;
 use rusqlite::{Connection, OptionalExtension, Row, params};
