@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-20; 0.1.0 to 0.5.0 built, waiting for CI on all systems |
+| **Status** | Approved 2026-12-20; 0.1.0 to 0.6.0 built, waiting for CI on all systems |
 | **Name** | Rhumb (a *rhumb line* is a course of constant compass bearing) |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0, starting at 0.1.0 |
@@ -87,7 +87,7 @@ monochrome, README banner.
 | Drive, walk, cycle | [Valhalla by FOSSGIS](https://github.com/valhalla/valhalla) | Fair use; published apps send `X-Client-Id` and announce themselves on GitHub Discussions |
 | Transit | [Transitous](https://transitous.org/api/) | Open-source, non-commercial apps only; contact in the User-Agent; link to its sources; contact them above about 720 plan requests a day |
 | Terrain | [Mapterhorn](https://mapterhorn.com/data-access) | No key; attribution per source |
-| Satellite | [EOX Sentinel-2 cloudless 2017](https://cloudless.eox.at/) | This year is CC BY 4.0; 2018 and later are non-commercial, so not used by default |
+| Satellite | [EOX Sentinel-2 cloudless 2016](https://cloudless.eox.at/) | CC BY 4.0; 2018 and later are non-commercial, so not used by default. The 2017 layer was planned, but it has no imagery in many places (checked 2026-12-20) |
 | Place facts | OpenStreetMap through Overpass, Wikidata, Wikipedia | One cached lookup when a card is opened |
 
 **Design consequences**

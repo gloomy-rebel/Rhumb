@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.5.0-6a4bc4" alt="Version 0.5.0">
+  <img src="https://img.shields.io/badge/version-0.6.0-6a4bc4" alt="Version 0.6.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -35,6 +35,7 @@ Rhumb draws, it is simply a straight line.
   the way, an elevation profile and every turn.
 - **Public transport.** Journeys with changes, line colours and platforms, and the next
   departures from any station. Times are shown as the clocks there show them.
+- **Satellite view.** Imagery of the whole Earth, alone or with roads and names on top.
 - **Keeps your places.** Favourites with notes, and collections in colours of your choice,
   shared with other apps as GPX and GeoJSON files.
 - **Private.** No account and no tracking. Searches are only sent when you press Enter, and
@@ -64,10 +65,14 @@ Rhumb draws, it is simply a straight line.
   <img src="docs/images/library.jpg" width="860" alt="A favourite with a note, in the dark style">
 </p>
 
+<p align="center">
+  <img src="docs/images/satellite.jpg" width="860" alt="San Francisco in the Hybrid style">
+</p>
+
 ## Status
 
-Rhumb is young. Version 0.5 is a map to explore and search that finds the way, also by
-public transport, and keeps the places you save. Satellite view is next:
+Rhumb is young. Version 0.6 is a map to explore and search, also from above, that finds the
+way, also by public transport, and keeps the places you save. 3D and a globe are next:
 
 | Version | Brings |
 |---|---|
@@ -75,8 +80,9 @@ public transport, and keeps the places you save. Satellite view is next:
 | 0.2 | Search, place cards, pins and sharing |
 | 0.3 | Directions for driving, walking and cycling |
 | 0.4 | Public transport |
-| **0.5** | Favourites and collections |
-| 0.6 to 0.9 | Satellite view, 3D and globe, offline areas, current location, installers |
+| 0.5 | Favourites and collections |
+| **0.6** | Satellite and hybrid views |
+| 0.7 to 0.9 | 3D and globe, offline areas, current location, installers |
 
 The [project plan](PLAN.md) has the details.
 
@@ -128,12 +134,13 @@ Rhumb keeps its settings in `settings.toml`:
 | Windows | `%APPDATA%\gloomyrebel\Rhumb\config` |
 
 ```toml
-style = "automatic"     # or "daylight", "midnight", "quiet"
+style = "automatic"     # or "daylight", "midnight", "quiet", "satellite", "hybrid"
 reduce_motion = false   # true turns animations off
 keep_recent = true      # false stops remembering places you open
 search_while_typing = false
 
 map_service = "https://tiles.openfreemap.org/planet"
+imagery_service = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"
 search_service = "https://photon.komoot.io"
 details_service = "https://overpass-api.de/api/interpreter"
 wikipedia = "https://{language}.wikipedia.org"
@@ -151,6 +158,8 @@ ferries = false
 
 `map_service` accepts the TileJSON address of any service that offers vector tiles in the
 [OpenMapTiles schema](https://openmaptiles.org/schema/), including your own.
+`imagery_service` is the address of JPEG or PNG tiles, with `{z}`, `{x}` and `{y}` where the
+zoom level, column and row go. Without it, the Satellite and Hybrid styles are not offered.
 `search_service` is a [Photon](https://github.com/komoot/photon) server and
 `details_service` an [Overpass](https://wiki.openstreetmap.org/wiki/Overpass_API) server.
 `route_service` is a [Valhalla](https://github.com/valhalla/valhalla) server, and
@@ -170,6 +179,7 @@ receive a request when they are needed:
 | Service | When | What it is sent |
 |---|---|---|
 | OpenFreeMap | The map moves to a new area | The tiles in view |
+| EOX | The map moves in the Satellite or Hybrid style | The tiles in view |
 | Photon | You search, click a place, drop a pin or enter coordinates | The text and the area, or the position |
 | Overpass | You open a place | Its number in OpenStreetMap |
 | Valhalla | You ask for directions | The positions of the stops, how you travel, what to avoid and your language |
@@ -213,6 +223,9 @@ follow [Semantic Versioning](https://semver.org). Changes are listed in the
   available under the Open Database Licence
 - Tiles by [OpenFreeMap](https://openfreemap.org), in the schema of
   [OpenMapTiles](https://www.openmaptiles.org)
+- Satellite imagery: [EOxCloudless 2016](https://cloudless.eox.at) by EOX IT Services GmbH
+  (contains modified Copernicus Sentinel data 2016 & 2017), under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - Search by [Photon](https://photon.komoot.io), made by komoot
 - Place details from the [Overpass API](https://overpass-api.de)
 - Routes by [Valhalla](https://github.com/valhalla/valhalla), on a server run by
