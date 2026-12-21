@@ -1,0 +1,137 @@
+{
+ "stopTimes": [
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::2",
+    "lat": 52.526585000000004,
+    "lon": 13.369713,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 4",
+    "departure": "2026-12-21T01:08:00Z",
+    "scheduledDeparture": "2026-12-21T01:08:00Z"
+   },
+   "mode": "TRAM",
+   "realTime": true,
+   "headsign": "U Turmstr.",
+   "displayName": "M10",
+   "routeShortName": "M10",
+   "routeColor": "007b3d",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  },
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::9",
+    "lat": 52.52621500000001,
+    "lon": 13.369173,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 6",
+    "departure": "2026-12-21T01:12:00Z",
+    "scheduledDeparture": "2026-12-21T01:12:00Z"
+   },
+   "mode": "BUS",
+   "realTime": false,
+   "headsign": "S Karlshorst",
+   "displayName": "N40",
+   "routeShortName": "N40",
+   "routeColor": "1a1a17",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  },
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::3",
+    "lat": 52.526554000000004,
+    "lon": 13.369735000000002,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 5",
+    "departure": "2026-12-21T01:13:00Z",
+    "scheduledDeparture": "2026-12-21T01:13:00Z"
+   },
+   "mode": "TRAM",
+   "realTime": true,
+   "headsign": "S+U Warschauer Str.",
+   "displayName": "M10",
+   "routeShortName": "M10",
+   "routeColor": "007b3d",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  },
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::9",
+    "lat": 52.52621500000001,
+    "lon": 13.369173,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 6",
+    "departure": "2026-12-21T01:13:00Z",
+    "scheduledDeparture": "2026-12-21T01:13:00Z"
+   },
+   "mode": "BUS",
+   "realTime": false,
+   "headsign": "Hellersdorf, Riesaer Str.",
+   "displayName": "N5",
+   "routeShortName": "N5",
+   "routeColor": "1a1a17",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  },
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::8",
+    "lat": 52.5266,
+    "lon": 13.369245000000001,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 3",
+    "departure": "2026-12-21T01:14:00Z",
+    "scheduledDeparture": "2026-12-21T01:10:00Z"
+   },
+   "mode": "BUS",
+   "realTime": true,
+   "headsign": "S+U Hauptbahnhof",
+   "displayName": "N40",
+   "routeShortName": "N40",
+   "routeColor": "1a1a17",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  },
+  {
+   "place": {
+    "name": "S+U Berlin Hauptbahnhof",
+    "stopId": "de-VBB_de:11000:900003201::9",
+    "lat": 52.52621500000001,
+    "lon": 13.369173,
+    "tz": "Europe/Berlin",
+    "track": "Pos. 6",
+    "departure": "2026-12-21T01:18:00Z",
+    "scheduledDeparture": "2026-12-21T01:18:00Z"
+   },
+   "mode": "BUS",
+   "realTime": false,
+   "headsign": "Frohnau, Hainbuchenstr.",
+   "displayName": "N20",
+   "routeShortName": "N20",
+   "routeColor": "1a1a17",
+   "routeTextColor": "ffffff",
+   "agencyName": "Berliner Verkehrsbetriebe",
+   "cancelled": false,
+   "tripCancelled": false
+  }
+ ],
+ "nextPageCursor": "LATER|1797817440"
+}

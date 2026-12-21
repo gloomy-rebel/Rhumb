@@ -21,6 +21,8 @@ pub enum Travel {
     Drive,
     Walk,
     Cycle,
+    /// Planned by a MOTIS server instead.
+    Transit,
 }
 
 /// What to stay away from where possible.
@@ -185,7 +187,7 @@ impl RouteRequest {
     fn question(&self, language: &str) -> serde_json::Value {
         let costing = match self.travel {
             Travel::Drive => "auto",
-            Travel::Walk => "pedestrian",
+            Travel::Walk | Travel::Transit => "pedestrian",
             Travel::Cycle => "bicycle",
         };
         let mut options = serde_json::Map::new();
@@ -339,13 +341,18 @@ impl Turn {
 
 /// Decodes Google's polyline format with six decimal places.
 fn decode_polyline(text: &str) -> Option<Vec<LonLat>> {
+    decode_scaled(text, 1e6)
+}
+
+/// Reads a polyline whose numbers are degrees times `scale`.
+pub(crate) fn decode_scaled(text: &str, scale: f64) -> Option<Vec<LonLat>> {
     let mut letters = text.bytes().peekable();
     let (mut lat, mut lon) = (0, 0);
     let mut path = Vec::new();
     while letters.peek().is_some() {
         lat += polyline_number(&mut letters)?;
         lon += polyline_number(&mut letters)?;
-        path.push(LonLat::checked(lon as f64 / 1e6, lat as f64 / 1e6)?);
+        path.push(LonLat::checked(lon as f64 / scale, lat as f64 / scale)?);
     }
     Some(path)
 }

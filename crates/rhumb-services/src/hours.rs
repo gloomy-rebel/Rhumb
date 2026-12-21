@@ -31,6 +31,19 @@ pub struct Day {
     pub hours: String,
 }
 
+/// The time zone at a position, or the computer's where it is not known.
+pub fn time_zone_at(position: LonLat) -> jiff::tz::TimeZone {
+    Coordinates::new(position.lat, position.lon)
+        .map(|place| {
+            TzLocation::from_coords(place)
+                .get_timezone()
+                .name()
+                .to_owned()
+        })
+        .and_then(|name| jiff::tz::TimeZone::get(&name).ok())
+        .unwrap_or_else(jiff::tz::TimeZone::system)
+}
+
 impl Hours {
     /// Reads OpenStreetMap's notation. Takes a moment, so call it on a worker thread.
     pub fn now(text: &str, position: LonLat) -> Option<Self> {
@@ -114,6 +127,21 @@ fn day_name(date: civil::Date) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_zones_are_found_by_position() {
+        let zone = |lon, lat| {
+            time_zone_at(LonLat::new(lon, lat))
+                .iana_name()
+                .map(str::to_owned)
+        };
+        assert_eq!(zone(13.3777, 52.5163).as_deref(), Some("Europe/Berlin"));
+        assert_eq!(
+            zone(-99.1332, 19.4326).as_deref(),
+            Some("America/Mexico_City")
+        );
+        assert_eq!(zone(139.767, 35.681).as_deref(), Some("Asia/Tokyo"));
+    }
 
     const BERLIN: LonLat = LonLat::new(13.4, 52.5);
     const TOKYO: LonLat = LonLat::new(139.76, 35.66);

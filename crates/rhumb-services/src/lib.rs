@@ -4,13 +4,17 @@
 
 mod hours;
 mod http;
+mod motis;
 mod overpass;
 mod photon;
 mod place;
 mod valhalla;
 mod wikipedia;
 
-pub use hours::{Day, Hours, Status};
+pub use hours::{Day, Hours, Status, time_zone_at};
+pub use motis::{
+    Departure, Journey, JourneyRequest, Journeys, Leg, Line, Motis, Ride, Stop, Vehicle, When,
+};
 pub use overpass::{Facts, Overpass};
 pub use photon::Photon;
 pub use place::{Address, OsmId, OsmKind, Place};
