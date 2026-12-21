@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.6.0-6a4bc4" alt="Version 0.6.0">
+  <img src="https://img.shields.io/badge/version-0.7.0-6a4bc4" alt="Version 0.7.0">
   <img src="https://img.shields.io/badge/license-MIT-ff7a5c" alt="MIT licence">
   <img src="https://img.shields.io/badge/rust-1.100%2B-2b2a78" alt="Rust 1.100 or newer">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-5b5f6b" alt="Windows, Linux and macOS">
@@ -36,6 +36,8 @@ Rhumb draws, it is simply a straight line.
 - **Public transport.** Journeys with changes, line colours and platforms, and the next
   departures from any station. Times are shown as the clocks there show them.
 - **Satellite view.** Imagery of the whole Earth, alone or with roads and names on top.
+- **3D.** Tilt the map to see buildings rise and mountains cast shade. Zoom out and the
+  map becomes a globe, without a jump on the way.
 - **Keeps your places.** Favourites with notes, and collections in colours of your choice,
   shared with other apps as GPX and GeoJSON files.
 - **Private.** No account and no tracking. Searches are only sent when you press Enter, and
@@ -69,10 +71,20 @@ Rhumb draws, it is simply a straight line.
   <img src="docs/images/satellite.jpg" width="860" alt="San Francisco in the Hybrid style">
 </p>
 
+<p align="center">
+  <img src="docs/images/3d.jpg" width="860" alt="Midtown Manhattan tilted, with buildings in 3D">
+</p>
+
+<p align="center">
+  <img src="docs/images/terrain.jpg" width="425" alt="Shaded mountains around Zermatt">
+  <img src="docs/images/globe.jpg" width="425" alt="Europe and Africa on the globe">
+</p>
+
 ## Status
 
-Rhumb is young. Version 0.6 is a map to explore and search, also from above, that finds the
-way, also by public transport, and keeps the places you save. 3D and a globe are next:
+Rhumb is young. Version 0.7 is a map to explore and search, from above, in 3D or as a globe,
+that finds the way, also by public transport, and keeps the places you save. Offline areas
+are next:
 
 | Version | Brings |
 |---|---|
@@ -81,8 +93,9 @@ way, also by public transport, and keeps the places you save. 3D and a globe are
 | 0.3 | Directions for driving, walking and cycling |
 | 0.4 | Public transport |
 | 0.5 | Favourites and collections |
-| **0.6** | Satellite and hybrid views |
-| 0.7 to 0.9 | 3D and globe, offline areas, current location, installers |
+| 0.6 | Satellite and hybrid views |
+| **0.7** | Tilt, buildings in 3D, shaded hills and a globe |
+| 0.8 and 0.9 | Offline areas, current location, installers |
 
 The [project plan](PLAN.md) has the details.
 
@@ -119,7 +132,9 @@ cargo run --release
 | Choose another route | Click it on the map or in the list | |
 | Move | Drag | Arrow keys |
 | Zoom | Scroll or double-click | `+` and `-` |
-| Turn | Drag with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `←` or `→` |
+| Turn | Drag sideways with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `←` or `→` |
+| Tilt | Drag up or down with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `↑` or `↓` |
+| Switch between 3D and looking down | Click *3D* or *2D* | |
 | Face north | Click the compass | `N` |
 | Close a panel | Click the map | `Esc` |
 
@@ -141,6 +156,7 @@ search_while_typing = false
 
 map_service = "https://tiles.openfreemap.org/planet"
 imagery_service = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"
+terrain_service = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp"
 search_service = "https://photon.komoot.io"
 details_service = "https://overpass-api.de/api/interpreter"
 wikipedia = "https://{language}.wikipedia.org"
@@ -160,6 +176,8 @@ ferries = false
 [OpenMapTiles schema](https://openmaptiles.org/schema/), including your own.
 `imagery_service` is the address of JPEG or PNG tiles, with `{z}`, `{x}` and `{y}` where the
 zoom level, column and row go. Without it, the Satellite and Hybrid styles are not offered.
+`terrain_service` is the address of elevation tiles in the Terrarium encoding, in the same
+form, for shading hills.
 `search_service` is a [Photon](https://github.com/komoot/photon) server and
 `details_service` an [Overpass](https://wiki.openstreetmap.org/wiki/Overpass_API) server.
 `route_service` is a [Valhalla](https://github.com/valhalla/valhalla) server, and
@@ -180,6 +198,7 @@ receive a request when they are needed:
 |---|---|---|
 | OpenFreeMap | The map moves to a new area | The tiles in view |
 | EOX | The map moves in the Satellite or Hybrid style | The tiles in view |
+| Mapterhorn | The map moves in the other styles | The tiles in view |
 | Photon | You search, click a place, drop a pin or enter coordinates | The text and the area, or the position |
 | Overpass | You open a place | Its number in OpenStreetMap |
 | Valhalla | You ask for directions | The positions of the stops, how you travel, what to avoid and your language |
@@ -226,6 +245,9 @@ follow [Semantic Versioning](https://semver.org). Changes are listed in the
 - Satellite imagery: [EOxCloudless 2016](https://cloudless.eox.at) by EOX IT Services GmbH
   (contains modified Copernicus Sentinel data 2016 & 2017), under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- Elevation from [Mapterhorn](https://mapterhorn.com), made from the Copernicus DEM GLO-30
+  and the other [sources it lists](https://mapterhorn.com/attribution), under their
+  licences
 - Search by [Photon](https://photon.komoot.io), made by komoot
 - Place details from the [Overpass API](https://overpass-api.de)
 - Routes by [Valhalla](https://github.com/valhalla/valhalla), on a server run by

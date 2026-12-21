@@ -4,6 +4,22 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - Unreleased
+
+### Added
+
+- Tilt the map by dragging with the right button, with `Shift` and the up and down arrows,
+  or with the new *3D* button. The tilt is remembered.
+- Buildings rise in 3D when zoomed in, lit from the north-west.
+- Hills are shaded with elevation from Mapterhorn. A setting replaces or turns off the
+  terrain service, which has its own cache of up to 256 MB.
+- Zoomed out, the map becomes a globe, and turns back into a flat map without a jump.
+
+### Changed
+
+- Dragging with the right button turns the map by moving sideways, instead of around the
+  centre, so that moving up and down can tilt it.
+
 ## [0.6.0] - Unreleased
 
 ### Added
