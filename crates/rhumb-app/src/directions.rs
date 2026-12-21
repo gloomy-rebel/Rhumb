@@ -1,6 +1,7 @@
 //! Planning a way from one place to another.
 
 use crate::app::{App, Message as AppMessage};
+use crate::export::Export;
 use crate::finder::{FIELD, List, Suggestion};
 use iced::Task;
 use iced::widget::operation;
@@ -59,6 +60,14 @@ pub enum Message {
     },
     Journeys(u64, Result<Journeys, String>),
     ChooseLeg(usize),
+    /// Saves the chosen route or journey.
+    Export(Export),
+    /// Time to capture the window for a picture of the route with this name.
+    Capture(String),
+    /// The window, captured for a picture of the route with this name.
+    Shot(String, iced::window::Screenshot),
+    /// The name of the saved file, nothing when no file was chosen, or what went wrong.
+    Exported(Result<Option<String>, String>),
 }
 
 /// When to travel by public transport, on the clocks at the start.
@@ -126,6 +135,8 @@ pub struct Directions {
     /// The time zone at the start, in which times to travel are chosen.
     pub zone: TimeZone,
     pub trip: Trip,
+    /// What happened to the last export.
+    pub notice: Option<String>,
     /// Answers to earlier questions are ignored.
     request: u64,
     search: u64,
@@ -179,6 +190,7 @@ impl Directions {
             timing: Timing::Now,
             zone: TimeZone::system(),
             trip: Trip::Incomplete,
+            notice: None,
             request: 0,
             search: 0,
         }
@@ -438,6 +450,10 @@ impl App {
                 self.journeys_found(result);
             }
             Message::ChooseLeg(leg) => self.choose_leg(leg),
+            Message::Export(export) => return self.export_route(export),
+            Message::Capture(name) => return Self::capture(name),
+            Message::Shot(name, shot) => return self.shot(name, shot),
+            Message::Exported(result) => self.export_done(result),
             // Answers that came too late.
             Message::Found(..)
             | Message::Calculate(_)

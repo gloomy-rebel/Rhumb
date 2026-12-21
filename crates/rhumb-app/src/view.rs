@@ -41,6 +41,9 @@ impl App {
             layers = layers.push(marker);
         }
         layers = layers.push(self.bottom_left()).push(self.bottom_right());
+        if self.capturing {
+            return layers.into();
+        }
         if self.is_offline() && !self.offline.choosing {
             layers = layers.push(self.offline_notice());
         }
@@ -183,10 +186,13 @@ impl App {
             tokens,
             Message::Toggle(Popover::Credits),
         );
-        let content = column![
-            row![popover, controls].spacing(10).align_y(Bottom),
-            glass(&self.glass, 9.0, attribution),
-        ]
+        let credits = glass(&self.glass, 9.0, attribution);
+        // A picture of the map keeps its credits, which its licences ask for.
+        let content = if self.capturing {
+            column![credits]
+        } else {
+            column![row![popover, controls].spacing(10).align_y(Bottom), credits]
+        }
         .spacing(9)
         .align_x(Right);
         container(content)

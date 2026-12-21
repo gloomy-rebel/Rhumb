@@ -5,6 +5,7 @@ mod app;
 mod clock;
 mod directions;
 mod directions_view;
+mod export;
 mod finder;
 mod finder_view;
 mod library;

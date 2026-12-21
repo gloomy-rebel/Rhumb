@@ -107,6 +107,8 @@ pub struct App {
     pub offline: Offline,
     /// Set while the position of the computer is shown.
     pub location: Option<Location>,
+    /// Set while the window is captured for a picture, which leaves out the panels.
+    pub capturing: bool,
     /// Where map tiles come from, shared with downloads of areas.
     pub map_source: Arc<Source>,
     pub viewport: Viewport,
@@ -216,6 +218,7 @@ impl App {
             directions: None,
             offline: Offline::new(areas),
             location: None,
+            capturing: false,
             map_source,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),

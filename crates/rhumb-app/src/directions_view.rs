@@ -3,6 +3,7 @@
 use crate::app::{App, Message as AppMessage};
 use crate::clock::{day, duration};
 use crate::directions::{Directions, MAX_STOPS, Message, Planned, PlannedJourney, Timing, Trip};
+use crate::export::Export;
 use crate::finder::FIELD;
 use crate::finder_view::{BAR, INSET, field_style, highlight, line, list_rows, note};
 use crate::transit_view::{badge, platform, vehicle_icon};
@@ -89,6 +90,7 @@ impl App {
                     .push(divider(tokens))
                     .push(self.routes(routes, *chosen))
                     .push(divider(tokens));
+                body = body.push(self.export_row(directions)).push(divider(tokens));
                 let route = &routes[*chosen].route;
                 if let Some(profile) = profile(route, self.units, tokens) {
                     body = body.push(profile).push(divider(tokens));
@@ -110,6 +112,8 @@ impl App {
                 body = body
                     .push(divider(tokens))
                     .push(self.journeys(journeys, *chosen, pages))
+                    .push(divider(tokens))
+                    .push(self.export_row(directions))
                     .push(divider(tokens));
                 let legs = journeys[*chosen].journey.legs.iter().enumerate();
                 let rows = legs.filter_map(|(index, item)| {
@@ -323,6 +327,33 @@ impl App {
 }
 
 impl App {
+    /// Saves the chosen way as a file or a picture.
+    fn export_row<'a>(&'a self, directions: &'a Directions) -> Element<'a, AppMessage> {
+        let tokens = self.tokens();
+        let button = |label, export| {
+            text_button(
+                label,
+                12.5,
+                tokens.accent,
+                tokens,
+                Message::Export(export).into(),
+            )
+        };
+        let mut content = column![
+            row![
+                text("Save as").size(12.5).color(tokens.muted),
+                button("GPX file", Export::Gpx),
+                button("Picture", Export::Picture),
+            ]
+            .spacing(2)
+            .align_y(Center)
+        ];
+        if let Some(notice) = &directions.notice {
+            content = content.push(note(notice, tokens));
+        }
+        container(content).padding([4.0, INSET - 2.0]).into()
+    }
+
     /// When to travel by public transport.
     fn timing(&self, directions: &Directions) -> Element<'_, AppMessage> {
         let tokens = self.tokens();
