@@ -647,9 +647,10 @@ impl App {
             }
         };
         let is_single = places.len() == 1;
-        let area = area_of(&places, &self.finder.query);
+        let here = self.camera.centre.to_lon_lat();
+        let (area, best) = area_of(&places, &self.finder.query, here);
         self.finder.list = List::Results(places);
-        self.finder.highlighted = Some(0);
+        self.finder.highlighted = Some(best);
         if is_single {
             return self.choose(0);
         }
@@ -913,27 +914,49 @@ pub fn from_map(place: &MapPlace) -> Place {
     Place::at(place.position.to_lon_lat(), name, place.kind)
 }
 
-/// The area around the best result and those close to it.
+/// The area where most results are, and the best of the results there.
 ///
+/// Results count as together when they are less than 40 km apart. When groups are equally
+/// large, the one nearest to `here` wins, so that the map stays where it was if it can.
 /// When the best result is exactly what was asked for, only its namesakes matter.
-fn area_of(places: &[Place], query: &str) -> [LonLat; 2] {
+fn area_of(places: &[Place], query: &str, here: LonLat) -> ([LonLat; 2], usize) {
+    const TOGETHER: f64 = 40_000.0;
     let Some(first) = places.first() else {
-        return [LonLat::new(0.0, 0.0); 2];
+        return ([LonLat::new(0.0, 0.0); 2], 0);
     };
     let query = query.trim().to_lowercase();
     let is_exact = |place: &Place| place.name.to_lowercase() == query;
     let only_exact = is_exact(first);
-    let close = places
+    let counted: Vec<(usize, LonLat)> = places
         .iter()
-        .filter(|place| !only_exact || is_exact(place))
-        .map(|place| place.position)
-        .filter(|position| position.distance_to(first.position) < 40_000.0);
-    close.fold([first.position; 2], |[a, b], position| {
+        .enumerate()
+        .filter(|(_, place)| !only_exact || is_exact(place))
+        .map(|(index, place)| (index, place.position))
+        .collect();
+    let near = |centre: LonLat| {
+        counted
+            .iter()
+            .filter(move |(_, position)| position.distance_to(centre) < TOGETHER)
+    };
+    // Results come best first, so the first of equally good groups is the best ranked.
+    let (_, centre) = counted
+        .iter()
+        .copied()
+        .min_by(|(_, a), (_, b)| {
+            let (size_a, size_b) = (near(*a).count(), near(*b).count());
+            size_b
+                .cmp(&size_a)
+                .then(a.distance_to(here).total_cmp(&b.distance_to(here)))
+        })
+        .unwrap_or((0, first.position));
+    let best = near(centre).map(|(index, _)| *index).min().unwrap_or(0);
+    let area = near(centre).fold([centre; 2], |[a, b], (_, position)| {
         [
             LonLat::new(a.lon.min(position.lon), a.lat.min(position.lat)),
             LonLat::new(b.lon.max(position.lon), b.lat.max(position.lat)),
         ]
-    })
+    });
+    (area, best)
 }
 
 impl From<Message> for AppMessage {
@@ -955,13 +978,41 @@ mod tests {
 
     #[test]
     fn distant_results_do_not_widen_the_view() {
+        let here = LonLat::new(13.4, 52.5);
         let places = [at(13.4, 52.5), at(13.5, 52.4), at(-91.5, 34.5)];
-        let area = area_of(&places, "pla");
+        let (area, best) = area_of(&places, "pla", here);
         assert_eq!(area, [LonLat::new(13.4, 52.4), LonLat::new(13.5, 52.5)]);
+        assert_eq!(best, 0);
 
         let mut places = places;
         places[1].name = "Other place".into();
-        assert_eq!(area_of(&places, " place"), [places[0].position; 2]);
+        assert_eq!(
+            area_of(&places, " place", here),
+            ([places[0].position; 2], 0)
+        );
+    }
+
+    #[test]
+    fn the_view_goes_where_most_results_are() {
+        // The best result is far away, but most of the others are together.
+        let places = [
+            at(14.43, 50.09),
+            at(13.40, 52.52),
+            at(13.38, 52.51),
+            at(13.30, 52.45),
+        ];
+        let (area, best) = area_of(&places, "museum", LonLat::new(0.0, 0.0));
+        assert_eq!(area, [LonLat::new(13.30, 52.45), LonLat::new(13.40, 52.52)]);
+        assert_eq!(best, 1);
+    }
+
+    #[test]
+    fn equal_groups_favour_the_one_in_view() {
+        let places = [at(-97.5, 33.7), at(2.35, 48.86)];
+        let ([a, b], best) = area_of(&places, "Place", LonLat::new(13.4, 52.5));
+        assert_eq!((a, b, best), (places[1].position, places[1].position, 1));
+        let (_, best) = area_of(&places, "Place", LonLat::new(-95.0, 35.0));
+        assert_eq!(best, 0);
     }
 
     #[test]
