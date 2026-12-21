@@ -65,6 +65,20 @@ fn window_settings() -> window::Settings {
         },
         #[cfg(not(target_os = "macos"))]
         decorations: false,
+        icon: window_icon(),
         ..window::Settings::default()
     }
+}
+
+/// The logo in the task bar on Windows and Linux. macOS takes it from the app bundle.
+fn window_icon() -> Option<window::Icon> {
+    let png = include_bytes!("../../../assets/logo/icons/128x128.png");
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .inspect_err(|error| tracing::warn!(%error, "the window icon can't be read"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    window::icon::from_rgba(image.into_raw(), width, height)
+        .inspect_err(|error| tracing::warn!(%error, "the window icon can't be used"))
+        .ok()
 }
