@@ -71,7 +71,7 @@ fn pill<'a>(
         .into()
 }
 
-fn heading<'a>(
+pub fn heading<'a>(
     title: &'a str,
     tokens: Tokens,
     buttons: Vec<Element<'a, AppMessage>>,
@@ -153,6 +153,7 @@ impl App {
             let show = Message::Show(Shelf::Collection(collection.id)).into();
             rows = rows.push(list_button(content, tokens, show));
         }
+        rows = rows.push(self.offline_section());
         rows.padding(Padding::new(6.0).bottom(0)).into()
     }
 

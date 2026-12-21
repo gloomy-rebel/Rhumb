@@ -10,6 +10,7 @@ mod finder_view;
 mod library;
 mod library_view;
 mod map_view;
+mod offline;
 mod settings;
 mod transit_view;
 mod view;

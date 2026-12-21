@@ -1,6 +1,7 @@
 //! Finding places and showing what is known about them.
 
 use crate::app::{App, Message as AppMessage};
+use crate::offline;
 use crate::settings::Settings;
 use iced::widget::{image, operation};
 use iced::{Task, clipboard};
@@ -612,13 +613,26 @@ impl App {
         done: impl Fn(Result<Vec<Place>, String>) -> AppMessage + Send + 'static,
     ) -> Task<AppMessage> {
         let services = Arc::clone(&self.finder.services);
+        let areas = self.offline.store.clone();
         let (near, zoom) = (self.camera.centre.to_lon_lat(), self.camera.zoom);
         Task::perform(
-            async move { services.photon.search(&query, near, zoom).await },
-            move |result| {
-                done(result.map_err(|error| {
+            async move {
+                let result = services.photon.search(&query, near, zoom).await;
+                // Without the service, downloaded areas can still be searched.
+                let local = match (&result, areas) {
+                    (Err(_), Some(areas)) => offline::search(&areas, &query, near),
+                    _ => Vec::new(),
+                };
+                (result, local)
+            },
+            move |(result, local)| {
+                done(result.or_else(|error| {
                     tracing::warn!(%error, "search failed");
-                    explain(&error)
+                    if local.is_empty() {
+                        Err(explain(&error))
+                    } else {
+                        Ok(local)
+                    }
                 }))
             },
         )

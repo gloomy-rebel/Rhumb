@@ -38,13 +38,17 @@ impl App {
 
         let mut layers = stack![Element::from(map).map(Message::Map)];
         layers = layers.push(self.bottom_left()).push(self.bottom_right());
-        if self.is_offline() {
+        if self.is_offline() && !self.offline.choosing {
             layers = layers.push(self.offline_notice());
         }
         if OWN_WINDOW_CONTROLS {
             layers = layers.push(self.title_bar());
         }
-        layers = layers.push(self.finder_view());
+        if self.offline.choosing {
+            layers = layers.push(self.choosing_view());
+        } else {
+            layers = layers.push(self.finder_view());
+        }
         if OWN_WINDOW_CONTROLS {
             layers = layers.push(resize_edges());
         }
@@ -246,16 +250,21 @@ impl App {
         let tokens = self.tokens();
         let content = row![
             Icon::Info.view(17.0, tokens.accent),
-            text("The map service can't be reached. Trying again…")
-                .size(13)
-                .color(tokens.text),
+            text(if self.offline.has_ready() {
+                "The map service can't be reached. Downloaded areas still work."
+            } else {
+                "The map service can't be reached. Trying again…"
+            })
+            .size(13)
+            .color(tokens.text),
         ]
         .spacing(9)
         .align_y(Center);
         let notice = glass(&self.glass, 12.0, container(content).padding([9, 14]));
+        // Beside the search panel, so that it covers neither.
         container(notice)
             .center_x(Fill)
-            .padding(iced::padding::top(TITLE_BAR + 6.0))
+            .padding(iced::padding::top(TITLE_BAR + 6.0).left(crate::finder::PANEL as f32))
             .into()
     }
 

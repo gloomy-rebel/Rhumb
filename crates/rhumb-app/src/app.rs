@@ -5,6 +5,7 @@ use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
 use crate::library::{self, Shelves};
 use crate::map_view::Input;
+use crate::offline::{self, Offline};
 use crate::settings::{MapStyle, Settings, SettingsFile, View};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -14,7 +15,7 @@ use iced::{Size, Subscription, Task, event, theme, time, window};
 use rhumb_geo::{Camera, LonLat, Motion, TileId, Units, Viewport, World};
 use rhumb_render::{Frame, ImageTile, Map, TileData, shade_terrarium};
 use rhumb_store::Library;
-use rhumb_tiles::{Cache, Source, SourceConfig, TileLoader};
+use rhumb_tiles::{Areas, Cache, Source, SourceConfig, TileLoader};
 use rhumb_ui::{GlassLayer, Tokens};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +56,7 @@ pub enum Message {
     Find(finder::Message),
     Direct(directions::Message),
     Shelve(library::Message),
+    Offline(offline::Message),
     SystemTheme(theme::Mode),
     ZoomIn,
     ZoomOut,
@@ -96,6 +98,10 @@ pub struct App {
     pub library: Shelves,
     /// Set while directions are open.
     pub directions: Option<Directions>,
+    /// Areas downloaded for use without a network.
+    pub offline: Offline,
+    /// Where map tiles come from, shared with downloads of areas.
+    pub map_source: Arc<Source>,
     pub viewport: Viewport,
     pub motion: Motion,
     animating: bool,
@@ -153,9 +159,18 @@ impl App {
             }
         };
         let finder = Finder::new(&settings, &user_agent(), &language)?;
+        let areas = Areas::open(&folders.data_dir().join("offline.sqlite3"))
+            .inspect_err(|error| tracing::error!(%error, "areas can't be downloaded"))
+            .ok()
+            .map(Arc::new);
+        let mut map_source = Source::new(config, cache)?;
+        if let Some(areas) = &areas {
+            map_source = map_source.with_areas(Arc::clone(areas));
+        }
+        let map_source = Arc::new(map_source);
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
-            Arc::new(Source::new(config, cache)?),
+            Arc::clone(&map_source),
             move |id, tile| TileData::new(id.z, tile, &language),
         );
         let tiles = Task::stream(stream::unfold(finished, |mut finished| async {
@@ -192,6 +207,8 @@ impl App {
             finder,
             library: Shelves::new(library),
             directions: None,
+            offline: Offline::new(areas),
+            map_source,
             viewport: Viewport::new(1.0, 1.0),
             motion: Motion::new(settings.reduce_motion),
             animating: false,
@@ -238,6 +255,7 @@ impl App {
             Message::Find(message) => task = self.find(message),
             Message::Direct(message) => task = self.direct(message),
             Message::Shelve(message) => task = self.shelve(message),
+            Message::Offline(message) => task = self.offline(message),
             Message::TileReady(id, tile) => self.map.insert_tile(id, tile),
             Message::ImageReady(id, image) => self.map.insert_image(id, image),
             Message::ShadeReady(id, shade) => self.map.insert_shade(id, shade),
@@ -350,6 +368,9 @@ impl App {
             Key::Named(key::Named::Escape) => {
                 if self.popover.take().is_some() {
                     return Task::none();
+                }
+                if self.offline.choosing {
+                    return self.offline(offline::Message::CancelChoice);
                 }
                 if self.directions.is_some() {
                     return self.direct(directions::Message::Back);
