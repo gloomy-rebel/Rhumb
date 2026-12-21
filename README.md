@@ -32,7 +32,8 @@ Rhumb draws, it is simply a straight line.
 - **Finds places.** Search by name, address, coordinates or Plus Code, or click the map.
   Cards show opening hours, contact details and a summary from Wikipedia.
 - **Shows the way.** Routes for driving, walking and cycling, with alternatives, stops on
-  the way, an elevation profile and every turn.
+  the way, an elevation profile and every turn. Save a route as a GPX file for a
+  navigation device, or as a picture of the map.
 - **Public transport.** Journeys with changes, line colours and platforms, and the next
   departures from any station. Times are shown as the clocks there show them.
 - **Satellite view.** Imagery of the whole Earth, alone or with roads and names on top.
@@ -45,6 +46,12 @@ Rhumb draws, it is simply a straight line.
 - **The same everywhere.** One design on Windows, Linux and macOS.
 - **Works offline.** Download an area to see its map and search it without a network.
   Places you have looked at are kept on disk as well.
+- **Knows where you are.** One click shows your position, found by the system's own
+  location service.
+- **Speaks your language.** English, German and French, with map names in your language
+  where OpenStreetMap has them.
+- **Easy to read.** Text meets the WCAG AA contrast level on every style, the whole
+  interface can be made larger, and most things can be reached from the keyboard.
 
 <p align="center">
   <img src="docs/images/midnight.png" width="425" alt="Paris in the Midnight style">
@@ -82,9 +89,10 @@ Rhumb draws, it is simply a straight line.
 
 ## Status
 
-Rhumb is young. Version 0.8 is a map to explore and search, from above, in 3D or as a globe,
-also without a network, that finds the way, also by public transport, and keeps the places
-you save. Current location and installers are next:
+Rhumb is young. Version 0.9 is a map to explore and search, from above, in 3D or as a globe,
+also without a network, that finds the way, also by public transport, knows where you are
+and keeps the places you save. It comes with installers and speaks English, German and
+French. Version 1.0 follows once it has been tried on Windows and Linux.
 
 | Version | Brings |
 |---|---|
@@ -95,26 +103,52 @@ you save. Current location and installers are next:
 | 0.5 | Favourites and collections |
 | 0.6 | Satellite and hybrid views |
 | 0.7 | Tilt, buildings in 3D, shaded hills and a globe |
-| **0.8** | Offline maps and offline search |
-| 0.9 | Current location, installers, translations |
+| 0.8 | Offline maps and offline search |
+| **0.9** | Current location, route export, installers, translations, larger text |
 
-The [project plan](PLAN.md) has the details.
+Screen readers can't read Rhumb yet, because its interface toolkit, iced, doesn't support
+them. The [project plan](PLAN.md) has the details.
 
 ## Getting started
 
-There are no installers yet, so build Rhumb from source. You need
+### Installers
+
+Each version comes with a disk image for macOS, an installer for Windows, and `.deb` and
+AppImage packages for Linux. The Linux packages need `xdg-desktop-portal`, which most
+desktops run already.
+
+The installers are not signed yet, so the system warns before the first start:
+
+- **macOS:** open *System Settings* › *Privacy & Security* and choose *Open Anyway* next to
+  the message about Rhumb.
+- **Windows:** choose *More info*, then *Run anyway*.
+
+To make the installers yourself, build Rhumb as described below, then run this in the
+`crates/rhumb-app` folder. They end up in `target/packages`.
+
+```bash
+cargo install cargo-packager --locked
+```
+
+```bash
+cargo packager --release
+```
+
+### From source
+
+You need
 [Rust](https://rustup.rs) and a C compiler. The project folder names the Rust version to
 use, and `rustup` installs it on the first build. Rhumb draws with DirectX 12 or Vulkan on
 Windows, Vulkan on Linux and Metal on macOS.
 
-### Windows
+#### Windows
 
 1. Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
    with the *Desktop development with C++* workload. The Rust installer offers to do this
    for you.
 2. Install Rust with [`rustup-init.exe`](https://rustup.rs).
 
-### macOS
+#### macOS
 
 Install the Command Line Tools, then Rust:
 
@@ -126,7 +160,7 @@ xcode-select --install
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-### Linux
+#### Linux
 
 On Debian or Ubuntu, install a C compiler and these libraries, then Rust:
 
@@ -142,7 +176,7 @@ On Fedora, the packages are `gcc`, `libxkbcommon-devel` and `wayland-devel`. Fil
 for importing and exporting places use the desktop's portal, so `xdg-desktop-portal` must
 be running, as it is on most desktops.
 
-### Build and run
+#### Build and run
 
 In the project folder, on any system:
 
@@ -173,6 +207,10 @@ The first build takes a few minutes. The app ends up in `target/release`.
 | Tilt | Drag up or down with the right button, or with `Ctrl` (`⌘` on macOS) | `Shift` with `↑` or `↓` |
 | Switch between 3D and looking down | Click *3D* or *2D* | |
 | Face north | Click the compass | `N` |
+| Show my location | Click the arrow above the compass | `L` |
+| Save a route | *GPX file* or *Picture* under the routes | |
+| Move between text fields | | `Tab` and `Shift` `Tab` |
+| Make everything larger or smaller | | `Ctrl` with `+`, `-` or `0` (`⌘` on macOS) |
 | Close a panel | Click the map | `Esc` |
 
 ## Settings
@@ -188,6 +226,8 @@ Rhumb keeps its settings in `settings.toml`:
 ```toml
 style = "automatic"     # or "daylight", "midnight", "quiet", "satellite", "hybrid"
 reduce_motion = false   # true turns animations off
+interface_size = 1.0    # from 0.8 to 1.6; Ctrl or Cmd with + and - change it too
+language = ""           # "en", "de" or "fr"; empty follows the system
 keep_recent = true      # false stops remembering places you open
 search_while_typing = false
 
@@ -220,6 +260,8 @@ form, for shading hills.
 `route_service` is a [Valhalla](https://github.com/valhalla/valhalla) server, and
 `transit_service` a [MOTIS](https://github.com/motis-project/motis) server.
 An empty address (`""`) turns a service off.
+`language` sets the language of the interface, search, directions and map names. Place
+types, such as *Café*, come from OpenStreetMap and stay in English.
 
 Only turn on `search_while_typing` with a Photon server of your own, because it sends many
 more requests. The public Transitous server is meant for open-source apps that are light on
@@ -245,6 +287,11 @@ needed:
 
 Places you open are remembered on your computer only. *Clear* in the search list removes
 them.
+
+Your position is only looked up when you click the location button, and Rhumb sends it
+nowhere. The system finds it with its own location service, which may ask its provider
+(Apple, Microsoft, or GeoClue on Linux) using nearby Wi-Fi networks. Location can be
+turned off in the system's privacy settings.
 
 ## How it is built
 

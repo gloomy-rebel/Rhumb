@@ -4,6 +4,29 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - Unreleased
+
+### Added
+
+- Show your position with the new button above the compass, or with `L`. The position
+  comes from the system's location service on macOS, Windows and Linux, and stays on your
+  computer.
+- Save the chosen route or journey as a GPX file, with its stops, its line and every
+  instruction, or as a picture of the map with the credits.
+- The interface in German and French, chosen from the system's language or the new
+  `language` setting. Numbers use the language's decimal commas and separators.
+- `Ctrl` or `⌘` with `+`, `-` and `0` makes the whole interface larger or smaller, from
+  80 to 160 percent, and the size is kept.
+- `Tab` and `Shift` `Tab` move between text fields, and `Tab` opens search when nothing
+  else is shown.
+- Installers: a disk image for macOS, an installer for Windows, and Debian and AppImage
+  packages for Linux, made with cargo-packager and built for each version tag.
+- The logo is the window icon on Windows and Linux.
+
+### Changed
+
+- The program is called `rhumb` instead of `rhumb-app`.
+
 ## [0.8.0] - Unreleased
 
 ### Added
