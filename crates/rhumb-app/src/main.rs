@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clock;
 mod directions;
 mod directions_view;
 mod finder;
 mod finder_view;
 mod map_view;
 mod settings;
+mod transit_view;
 mod view;
 
 use app::App;

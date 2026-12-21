@@ -6,7 +6,9 @@ use iced::widget::{image, operation};
 use iced::{Task, clipboard};
 use rhumb_geo::{Camera, LonLat, World, parse_position};
 use rhumb_render::{Hit, MapPlace, Pin};
-use rhumb_services::{Article, Error, Facts, Hours, Overpass, Photon, Place, Valhalla, Wikipedia};
+use rhumb_services::{
+    Article, Departure, Error, Facts, Hours, Motis, Overpass, Photon, Place, Valhalla, Wikipedia,
+};
 use rhumb_store::Library;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +40,7 @@ pub enum Message {
     Facts(u64, Result<(Facts, Option<Hours>), String>),
     Article(u64, Option<Article>),
     Photo(u64, image::Handle),
+    Departures(u64, Result<Vec<Departure>, String>),
     ToggleHours,
     Copy(&'static str, String),
     ForgetCopy(u64),
@@ -116,6 +119,25 @@ pub enum Origin {
     },
 }
 
+/// How many departures a station's card shows.
+const DEPARTURES: usize = 8;
+
+/// Whether a kind of place is where public transport stops.
+fn is_stop(kind: &str) -> bool {
+    let kind = kind.to_lowercase();
+    [
+        "station",
+        "bus stop",
+        "tram stop",
+        "halt",
+        "stop position",
+        "platform",
+        "ferry terminal",
+    ]
+    .iter()
+    .any(|stop| kind.ends_with(stop))
+}
+
 /// The place that is shown in detail.
 pub struct Card {
     pub place: Place,
@@ -124,6 +146,8 @@ pub struct Card {
     pub shows_week: bool,
     pub article: Lookup<Article>,
     pub photo: Option<image::Handle>,
+    /// Only for stations and stops.
+    pub departures: Lookup<Vec<Departure>>,
     asked_wikidata: bool,
 }
 
@@ -140,6 +164,7 @@ pub struct Services {
     overpass: Overpass,
     wikipedia: Wikipedia,
     pub valhalla: Valhalla,
+    pub motis: Motis,
 }
 
 impl Services {
@@ -156,6 +181,9 @@ impl Services {
             })?,
             valhalla: or_off(&settings.route_service, |address| {
                 Valhalla::new(address, user_agent, language)
+            })?,
+            motis: or_off(&settings.transit_service, |address| {
+                Motis::new(address, user_agent, language)
             })?,
         })
     }
@@ -294,6 +322,7 @@ impl Card {
             shows_week: false,
             article: Lookup::Pending,
             photo: None,
+            departures: Lookup::Missing,
             asked_wikidata: false,
         }
     }
@@ -365,6 +394,18 @@ impl App {
                 self.remember(&place);
                 self.update_pins();
                 return self.load_details(&place);
+            }
+            Message::Departures(opened, result) if opened == self.finder.opened => {
+                if let Some(card) = &mut self.finder.card {
+                    card.departures = match result {
+                        Ok(departures) if departures.is_empty() => Lookup::Missing,
+                        Ok(departures) => Lookup::Done(departures),
+                        Err(error) => {
+                            tracing::warn!(error, "could not look up departures");
+                            Lookup::Failed
+                        }
+                    };
+                }
             }
             Message::Facts(opened, result) if opened == self.finder.opened => {
                 if let Some(card) = &mut self.finder.card {
@@ -444,7 +485,8 @@ impl App {
             | Message::Resolved(..)
             | Message::Facts(..)
             | Message::Article(..)
-            | Message::Photo(..) => {}
+            | Message::Photo(..)
+            | Message::Departures(..) => {}
         }
         Task::none()
     }
@@ -672,6 +714,19 @@ impl App {
             return Task::none();
         };
         let mut tasks = Vec::new();
+        if is_stop(&place.kind) {
+            card.departures = Lookup::Pending;
+            let services = Arc::clone(&self.finder.services);
+            let position = place.position;
+            tasks.push(Task::perform(
+                async move {
+                    let now = jiff::Timestamp::now();
+                    let departures = services.motis.departures(position, now, DEPARTURES);
+                    departures.await.map_err(|error| error.to_string())
+                },
+                move |result| Message::Departures(opened, result).into(),
+            ));
+        }
         if let Some(id) = place.osm {
             let services = Arc::clone(&self.finder.services);
             let position = place.position;

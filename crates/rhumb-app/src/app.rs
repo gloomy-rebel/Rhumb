@@ -1,5 +1,6 @@
 //! The state of the app and how it reacts to the user.
 
+use crate::clock::Clock;
 use crate::directions::{self, Directions};
 use crate::finder::{self, Finder};
 use crate::map_view::Input;
@@ -23,6 +24,8 @@ const CACHE_BYTES: i64 = 1024 * 1024 * 1024;
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// How Rhumb introduces itself to the services it uses.
 const USER_AGENT: &str = concat!("Rhumb/", env!("CARGO_PKG_VERSION"));
+/// Where the people behind Rhumb can be reached. Some services ask for it.
+const CONTACT: &str = env!("CARGO_PKG_REPOSITORY");
 /// Input can arrive far more often than the screen is refreshed.
 const MIN_FRAME_TIME: Duration = Duration::from_millis(4);
 
@@ -74,6 +77,7 @@ pub struct App {
     pub popover: Option<Popover>,
     pub settings: Settings,
     pub units: Units,
+    pub clock: Clock,
     pub finder: Finder,
     /// Set while directions are open.
     pub directions: Option<Directions>,
@@ -86,6 +90,14 @@ pub struct App {
     settings_file: SettingsFile,
     /// Keeps downloads running for as long as the app does.
     _runtime: Runtime,
+}
+
+/// The name and version, and the contact if there is one.
+fn user_agent() -> String {
+    match CONTACT {
+        "" => USER_AGENT.to_owned(),
+        contact => format!("{USER_AGENT} (+{contact})"),
+    }
 }
 
 impl App {
@@ -112,7 +124,7 @@ impl App {
             .ok();
         let config = SourceConfig {
             url: settings.map_service.clone(),
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: user_agent(),
         };
         let library = match Library::open(&folders.data_dir().join("library.sqlite3")) {
             Ok(library) => library,
@@ -121,7 +133,7 @@ impl App {
                 Library::in_memory()?
             }
         };
-        let finder = Finder::new(&settings, USER_AGENT, &language, library)?;
+        let finder = Finder::new(&settings, &user_agent(), &language, library)?;
         let (loader, finished) = TileLoader::new(
             runtime.handle().clone(),
             Source::new(config, cache)?,
@@ -143,6 +155,7 @@ impl App {
             glass: GlassLayer::default(),
             popover: None,
             units: Units::for_locale(&locale),
+            clock: Clock::for_locale(&locale),
             finder,
             directions: None,
             viewport: Viewport::new(1.0, 1.0),

@@ -12,6 +12,7 @@ const MAP_SERVICE: &str = "https://tiles.openfreemap.org/planet";
 const SEARCH_SERVICE: &str = "https://photon.komoot.io";
 const DETAILS_SERVICE: &str = "https://overpass-api.de/api/interpreter";
 const ROUTE_SERVICE: &str = "https://valhalla1.openstreetmap.de";
+const TRANSIT_SERVICE: &str = "https://api.transitous.org";
 const WIKIPEDIA: &str = "https://{language}.wikipedia.org";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,12 +21,14 @@ pub struct Settings {
     pub style: MapStyle,
     /// TileJSON address of a vector tile service that follows the OpenMapTiles schema.
     pub map_service: String,
-    /// Address of a Photon server. Like the three below, it is turned off when empty.
+    /// Address of a Photon server. Like the four below, it is turned off when empty.
     pub search_service: String,
     /// Address of an Overpass server, for opening hours and websites.
     pub details_service: String,
     /// Address of a Valhalla server, for directions.
     pub route_service: String,
+    /// Address of a MOTIS server, for public transport.
+    pub transit_service: String,
     pub wikipedia: String,
     /// Asks the search service while typing. Public servers do not want that, so only turn
     /// it on with a server of your own.
@@ -98,6 +101,7 @@ impl Default for Settings {
             search_service: SEARCH_SERVICE.to_owned(),
             details_service: DETAILS_SERVICE.to_owned(),
             route_service: ROUTE_SERVICE.to_owned(),
+            transit_service: TRANSIT_SERVICE.to_owned(),
             wikipedia: WIKIPEDIA.to_owned(),
             search_while_typing: false,
             keep_recent: true,

@@ -1,14 +1,17 @@
 //! The panel with stops, routes and instructions.
 
 use crate::app::{App, Message as AppMessage};
-use crate::directions::{Directions, MAX_STOPS, Message, Planned, Trip};
+use crate::clock::{day, duration};
+use crate::directions::{Directions, MAX_STOPS, Message, Planned, PlannedJourney, Timing, Trip};
 use crate::finder::FIELD;
 use crate::finder_view::{BAR, INSET, field_style, highlight, line, list_rows, note};
+use crate::transit_view::{badge, platform, vehicle_icon};
 use crate::view::{SEMIBOLD, separator};
 use iced::widget::{button, column, container, row, space, stack, svg, text, text_input};
 use iced::{Background, Border, Center, Color, Element, Fill, Padding};
+use jiff::Timestamp;
 use rhumb_geo::Units;
-use rhumb_services::{Avoid, Route, Step, Travel, Turn};
+use rhumb_services::{Avoid, Leg, Route, Step, Travel, Turn};
 use rhumb_ui::icon::Icon;
 use rhumb_ui::{Tokens, icon_button, list_button, text_button};
 use std::fmt::Write;
@@ -35,11 +38,21 @@ impl App {
         .height(BAR)
         .align_y(Center);
 
+        let is_transit = self.settings.directions.travel == Travel::Transit;
         let mut body = column![
             container(self.travel_choice()).padding([8.0, INSET]),
             self.stops(directions),
-            self.options(directions),
         ];
+        if is_transit {
+            body = body.push(self.timing(directions));
+            if directions.stops.len() > 2 {
+                let skipped = "Public transport goes straight to the destination, \
+                               without the stops on the way.";
+                body = body.push(container(note(skipped, tokens)).padding([0, 6]));
+            }
+        } else {
+            body = body.push(self.options(directions));
+        }
         if let Some(editing) = &directions.editing {
             let rows = list_rows(
                 &editing.list,
@@ -86,6 +99,28 @@ impl App {
                 });
                 body = body.push(column(steps).spacing(1).padding(6));
             }
+            Trip::Transit {
+                journeys,
+                chosen,
+                leg,
+                earlier,
+                later,
+            } => {
+                let pages = (earlier.is_some(), later.is_some());
+                body = body
+                    .push(divider(tokens))
+                    .push(self.journeys(journeys, *chosen, pages))
+                    .push(divider(tokens));
+                let legs = journeys[*chosen].journey.legs.iter().enumerate();
+                let rows = legs.filter_map(|(index, item)| {
+                    let row = self.leg_row(item, index)?;
+                    Some(highlight(row, *leg == Some(index), tokens))
+                });
+                body = body.push(column(rows).spacing(1).padding(6)).push(
+                    container(note("Times are local. Green ones are live.", tokens))
+                        .padding(Padding::new(6.0).top(0)),
+                );
+            }
         }
         (bar.into(), body.into())
     }
@@ -99,10 +134,10 @@ impl App {
                 icon.view(18.0, color),
                 text(label).size(13).font(SEMIBOLD).color(color),
             ]
-            .spacing(7)
+            .spacing(5)
             .align_y(Center);
             button(container(content).center_x(Fill))
-                .padding([7, 4])
+                .padding([7, 2])
                 .width(Fill)
                 .style(move |_, status| {
                     let is_over =
@@ -124,8 +159,9 @@ impl App {
             choice(Travel::Drive, Icon::Car, "Drive"),
             choice(Travel::Walk, Icon::Walk, "Walk"),
             choice(Travel::Cycle, Icon::Bike, "Cycle"),
+            choice(Travel::Transit, Icon::Transit, "Transit"),
         ]
-        .spacing(4)
+        .spacing(2)
         .into()
     }
 
@@ -286,6 +322,257 @@ impl App {
     }
 }
 
+impl App {
+    /// When to travel by public transport.
+    fn timing(&self, directions: &Directions) -> Element<'_, AppMessage> {
+        let tokens = self.tokens();
+        let zone = &directions.zone;
+        let now = Timestamp::now();
+        let time = directions
+            .timing
+            .time()
+            .unwrap_or_else(|| Timing::soon(zone, now));
+        let segment = |label, timing: Timing| {
+            let chosen =
+                std::mem::discriminant(&timing) == std::mem::discriminant(&directions.timing);
+            let color = if chosen { tokens.accent } else { tokens.muted };
+            button(container(text(label).size(12.5).font(SEMIBOLD).color(color)).center_x(Fill))
+                .padding([5, 4])
+                .width(Fill)
+                .style(move |_, status| {
+                    let is_over =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    let background = if chosen {
+                        Some(tokens.accent.scale_alpha(0.14))
+                    } else {
+                        is_over.then_some(tokens.hover)
+                    };
+                    button::Style {
+                        background: background.map(Background::Color),
+                        border: Border::default().rounded(8),
+                        ..button::Style::default()
+                    }
+                })
+                .on_press(Message::Timing(timing).into())
+        };
+        let mut content = column![
+            row![
+                segment("Leave now", Timing::Now),
+                segment("Leave at", Timing::Leave(time)),
+                segment("Arrive by", Timing::Arrive(time)),
+            ]
+            .spacing(2)
+        ]
+        .spacing(4);
+        if directions.timing != Timing::Now {
+            let shift = |icon, minutes: i64| {
+                icon_button(icon, 28.0, tokens, Message::ShiftTime(minutes).into())
+            };
+            let step = |label, minutes: i64| {
+                text_button(
+                    label,
+                    15.0,
+                    tokens.accent,
+                    tokens,
+                    Message::ShiftTime(minutes).into(),
+                )
+            };
+            let today = zone.to_datetime(now).date();
+            content = content.push(
+                row![
+                    shift(Icon::Minus, -15),
+                    text(self.clock.time(time.time()))
+                        .size(14)
+                        .font(SEMIBOLD)
+                        .color(tokens.text),
+                    shift(Icon::Plus, 15),
+                    space().width(Fill),
+                    step("‹", -24 * 60),
+                    text(day(time.date(), today)).size(13).color(tokens.text),
+                    step("›", 24 * 60),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            );
+        }
+        container(content).padding([6.0, INSET]).into()
+    }
+
+    fn journeys<'a>(
+        &'a self,
+        journeys: &'a [PlannedJourney],
+        chosen: usize,
+        (has_earlier, has_later): (bool, bool),
+    ) -> Element<'a, AppMessage> {
+        let tokens = self.tokens();
+        let now = Timestamp::now();
+        let rows = journeys.iter().enumerate().filter_map(|(index, planned)| {
+            let journey = &planned.journey;
+            let (first, last) = (journey.legs.first()?, journey.legs.last()?);
+            let leave = self.clock.at(journey.departure, &first.from.zone);
+            let arrive = self.clock.at(journey.arrival, &last.to.zone);
+            let is_chosen = index == chosen;
+            let color = if is_chosen {
+                tokens.accent
+            } else {
+                tokens.text
+            };
+            let title = row![
+                text(format!("{leave} – {arrive}"))
+                    .size(16)
+                    .font(SEMIBOLD)
+                    .color(color),
+                space().width(Fill),
+                text(duration(journey.duration().as_secs_f64()))
+                    .size(12.5)
+                    .color(tokens.muted),
+            ]
+            .align_y(Center);
+
+            let mut badges = row![].spacing(4).align_y(Center);
+            for (number, (_, ride)) in journey.rides().enumerate() {
+                if number > 0 {
+                    badges = badges.push(text("›").size(12).color(tokens.muted));
+                }
+                badges = badges.push(badge(&ride.line, ride.vehicle, tokens));
+            }
+
+            let mut details = Vec::new();
+            // Days are counted on the calendar where the journey begins.
+            let date = first.from.zone.to_datetime(journey.departure).date();
+            let today = first.from.zone.to_datetime(now).date();
+            if date != today {
+                details.push(day(date, today));
+            }
+            match journey.rides().next() {
+                Some((leg, _)) => {
+                    details.push(match journey.transfers {
+                        0 => "No changes".to_owned(),
+                        1 => "1 change".to_owned(),
+                        changes => format!("{changes} changes"),
+                    });
+                    if let Some(name) = &leg.from.name {
+                        details.push(format!("from {name}"));
+                    }
+                }
+                None => details.push(format!(
+                    "On foot, {}",
+                    self.units.distance(journey.walking())
+                )),
+            }
+            let mut content = column![title].spacing(4);
+            if journey.rides().next().is_some() {
+                content = content.push(badges.wrap());
+            }
+            content = content.push(line(text(details.join(" · ")).size(12).color(tokens.muted)));
+            let row = list_button(content, tokens, Message::ChooseRoute(index).into());
+            Some(highlight(row, is_chosen, tokens))
+        });
+        let page = |label, later| {
+            text_button(
+                label,
+                12.0,
+                tokens.accent,
+                tokens,
+                Message::Page { later }.into(),
+            )
+        };
+        let mut pages = row![].padding([0, 3]);
+        if has_earlier {
+            pages = pages.push(page("Earlier", false));
+        }
+        pages = pages.push(space().width(Fill));
+        if has_later {
+            pages = pages.push(page("Later", true));
+        }
+        column![pages].extend(rows).spacing(1).padding(6).into()
+    }
+
+    /// One part of a journey, or `None` for a walk too short to mention.
+    fn leg_row<'a>(&'a self, leg: &'a Leg, index: usize) -> Option<Element<'a, AppMessage>> {
+        let tokens = self.tokens();
+        let seconds = leg
+            .to
+            .time
+            .expected
+            .duration_since(leg.from.time.expected)
+            .as_secs_f64();
+        let small = |content: String| line(text(content).size(12).color(tokens.muted));
+        let content: Element<_> = match &leg.ride {
+            None => {
+                let metres = leg.metres.unwrap_or_default();
+                if metres < 1.0 && seconds < 60.0 {
+                    return None;
+                }
+                let place = leg.to.name.as_deref().unwrap_or("the destination");
+                let mut about = duration(seconds);
+                if metres >= 1.0 {
+                    about = format!("{about} · {}", self.units.distance(metres));
+                }
+                row![
+                    Icon::Walk.view(18.0, tokens.muted),
+                    column![
+                        text(format!("Walk to {place}")).size(13).color(tokens.text),
+                        small(about),
+                    ]
+                    .spacing(2),
+                ]
+                .spacing(10)
+                .into()
+            }
+            Some(ride) => {
+                let stop = |stop: &'a rhumb_services::Stop| {
+                    let mut name = stop.name.clone().unwrap_or_default();
+                    if let Some(track) = &stop.track {
+                        name = format!("{name} · {}", platform(track));
+                    }
+                    row![
+                        container(self.when(stop.time, &stop.zone, tokens)).width(66),
+                        line(text(name).size(13).color(tokens.text)),
+                    ]
+                    .align_y(Center)
+                };
+                let mut middle = match ride.stops_between {
+                    0 => "Non-stop".to_owned(),
+                    1 => "1 stop".to_owned(),
+                    stops => format!("{stops} stops"),
+                };
+                middle = format!("{middle} · {}", duration(seconds));
+                if let Some(operator) = &ride.operator {
+                    middle = format!("{middle} · {operator}");
+                }
+                let mut lines = column![
+                    row![
+                        badge(&ride.line, ride.vehicle, tokens),
+                        line(
+                            text(format!("towards {}", ride.headsign))
+                                .size(13)
+                                .color(tokens.text)
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                    stop(&leg.from),
+                    container(small(middle)).padding(Padding::default().left(66)),
+                    stop(&leg.to),
+                ]
+                .spacing(3);
+                if ride.cancelled {
+                    lines = lines.push(text("Cancelled").size(12).color(tokens.negative));
+                }
+                row![vehicle_icon(ride.vehicle).view(18.0, tokens.muted), lines]
+                    .spacing(10)
+                    .into()
+            }
+        };
+        Some(list_button(
+            content,
+            tokens,
+            Message::ChooseLeg(index).into(),
+        ))
+    }
+}
+
 fn divider<'a>(tokens: Tokens) -> Element<'a, AppMessage> {
     container(separator(tokens)).padding([2.0, INSET]).into()
 }
@@ -323,16 +610,6 @@ fn turn_icon(turn: Turn) -> Icon {
         Turn::Merge => Icon::Merge,
         Turn::Roundabout => Icon::Roundabout,
         Turn::Ferry => Icon::Ferry,
-    }
-}
-
-/// A time span in the words of everyday life.
-fn duration(seconds: f64) -> String {
-    let minutes = ((seconds / 60.0).round() as u64).max(1);
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
     }
 }
 
@@ -412,14 +689,6 @@ fn chart(route: &Route, color: Color) -> Option<[Vec<u8>; 2]> {
 mod tests {
     use super::*;
     use rhumb_services::Height;
-
-    #[test]
-    fn durations_are_easy_to_read() {
-        assert_eq!(duration(10.0), "1 min");
-        assert_eq!(duration(2403.6), "40 min");
-        assert_eq!(duration(7200.0), "2 h");
-        assert_eq!(duration(4406.0), "1 h 13 min");
-    }
 
     #[test]
     fn profiles_need_some_length() {

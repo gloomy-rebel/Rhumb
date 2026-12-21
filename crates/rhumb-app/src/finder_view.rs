@@ -156,6 +156,21 @@ impl App {
         let mut sections = column![container(content).padding(Padding::new(INSET).bottom(6))];
 
         sections = sections.push(container(directions_button()).padding([4.0, INSET]));
+        match &card.departures {
+            Lookup::Done(departures) => {
+                let departures = self.departures(departures);
+                sections = sections.push(container(departures).padding([6, 5]));
+            }
+            Lookup::Pending => {
+                let pending = note("Looking up departures…", tokens);
+                sections = sections.push(container(pending).padding([6, 5]));
+            }
+            Lookup::Failed => {
+                let failed = note("Departures can't be loaded right now.", tokens);
+                sections = sections.push(container(failed).padding([6, 5]));
+            }
+            Lookup::Missing => {}
+        }
 
         // Rows have their own margin, so they need less space around them.
         if let Some(hours) = &card.hours {

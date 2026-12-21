@@ -4,9 +4,15 @@ use crate::app::{App, Message as AppMessage};
 use crate::finder::{FIELD, List, Suggestion};
 use iced::Task;
 use iced::widget::operation;
+use jiff::civil::{DateTime, DateTimeRound};
+use jiff::tz::TimeZone;
+use jiff::{RoundMode, Timestamp, ToSpan, Unit};
 use rhumb_geo::{LonLat, World, project_path};
-use rhumb_render::{Hit, Pin, RouteLine};
-use rhumb_services::{Avoid, Error, Place, Route, RouteRequest, Travel};
+use rhumb_render::{Hit, Look, Pin, RouteLine};
+use rhumb_services::{
+    Avoid, Error, Journey, JourneyRequest, Journeys, Place, Route, RouteRequest, Travel,
+    time_zone_at,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +20,8 @@ use std::time::Duration;
 pub const MAX_STOPS: usize = 10;
 /// How long to wait for another change before asking for a route.
 const PAUSE: Duration = Duration::from_millis(250);
+/// The colour of lines that have none of their own.
+const PLAIN_LINE: [u8; 3] = [0x5c, 0x63, 0x73];
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -38,8 +46,74 @@ pub enum Message {
     Avoid(Avoid),
     Calculate(u64),
     Calculated(u64, Result<Vec<Route>, String>),
+    /// Chooses a route, or a journey by public transport.
     ChooseRoute(usize),
     ChooseStep(usize),
+    /// When to travel by public transport.
+    Timing(Timing),
+    /// Moves the time to travel by this many minutes.
+    ShiftTime(i64),
+    /// Asks for later journeys, or earlier ones.
+    Page {
+        later: bool,
+    },
+    Journeys(u64, Result<Journeys, String>),
+    ChooseLeg(usize),
+}
+
+/// When to travel by public transport, on the clocks at the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timing {
+    Now,
+    Leave(DateTime),
+    Arrive(DateTime),
+}
+
+impl Timing {
+    /// The moment to plan for, and whether it is the arrival.
+    fn moment(self, zone: &TimeZone, now: Timestamp) -> (Timestamp, bool) {
+        let at = |time| zone.to_timestamp(time).unwrap_or(now);
+        match self {
+            Self::Now => (now, false),
+            Self::Leave(time) => (at(time), false),
+            Self::Arrive(time) => (at(time), true),
+        }
+    }
+
+    pub fn time(self) -> Option<DateTime> {
+        match self {
+            Self::Now => None,
+            Self::Leave(time) | Self::Arrive(time) => Some(time),
+        }
+    }
+
+    /// The same kind of timing at another time.
+    fn at(self, time: DateTime) -> Self {
+        match self {
+            Self::Now => Self::Now,
+            Self::Leave(_) => Self::Leave(time),
+            Self::Arrive(_) => Self::Arrive(time),
+        }
+    }
+
+    fn shifted(self, minutes: i64) -> Self {
+        let shift = |time: DateTime| time.saturating_add(minutes.minutes());
+        match self {
+            Self::Now => Self::Now,
+            Self::Leave(time) => Self::Leave(shift(time)),
+            Self::Arrive(time) => Self::Arrive(shift(time)),
+        }
+    }
+
+    /// The next quarter of an hour, to start from when a time is chosen.
+    pub fn soon(zone: &TimeZone, now: Timestamp) -> DateTime {
+        let time = zone.to_datetime(now);
+        let quarter = DateTimeRound::new()
+            .smallest(Unit::Minute)
+            .increment(15)
+            .mode(RoundMode::Ceil);
+        time.round(quarter).unwrap_or(time)
+    }
 }
 
 /// The way that is being planned.
@@ -48,6 +122,9 @@ pub struct Directions {
     pub stops: Vec<Option<Place>>,
     pub editing: Option<Editing>,
     pub shows_options: bool,
+    pub timing: Timing,
+    /// The time zone at the start, in which times to travel are chosen.
+    pub zone: TimeZone,
     pub trip: Trip,
     /// Answers to earlier questions are ignored.
     request: u64,
@@ -72,6 +149,19 @@ pub enum Trip {
         chosen: usize,
         step: Option<usize>,
     },
+    Transit {
+        journeys: Vec<PlannedJourney>,
+        chosen: usize,
+        leg: Option<usize>,
+        earlier: Option<String>,
+        later: Option<String>,
+    },
+}
+
+/// A journey and the paths of its legs on the map.
+pub struct PlannedJourney {
+    pub journey: Journey,
+    paths: Vec<Arc<[World]>>,
 }
 
 /// A route and its path on the map.
@@ -86,6 +176,8 @@ impl Directions {
             stops: vec![None, destination],
             editing: None,
             shows_options: false,
+            timing: Timing::Now,
+            zone: TimeZone::system(),
             trip: Trip::Incomplete,
             request: 0,
             search: 0,
@@ -111,10 +203,13 @@ impl Directions {
     }
 
     /// The stop that a place chosen on the map belongs to.
-    fn next_stop(&mut self) -> Option<usize> {
+    fn next_stop(&mut self, can_add: bool) -> Option<usize> {
         let editing = self.editing.as_ref().map(|editing| editing.stop);
         if let Some(stop) = editing.or_else(|| self.first_empty()) {
             return Some(stop);
+        }
+        if !can_add {
+            return None;
         }
         // All stops are known, so this is one more on the way.
         self.add_stop()
@@ -145,14 +240,78 @@ impl Directions {
     }
 
     fn lines(&self) -> Vec<RouteLine> {
-        let Trip::Ready { routes, chosen, .. } = &self.trip else {
-            return Vec::new();
-        };
-        let line = |(index, planned): (usize, &Planned)| RouteLine {
-            path: Arc::clone(&planned.path),
-            chosen: index == *chosen,
-        };
-        routes.iter().enumerate().map(line).collect()
+        match &self.trip {
+            Trip::Ready { routes, chosen, .. } => {
+                let line = |(index, planned): (usize, &Planned)| RouteLine {
+                    path: Arc::clone(&planned.path),
+                    look: if index == *chosen {
+                        Look::Chosen
+                    } else {
+                        Look::Other
+                    },
+                };
+                routes.iter().enumerate().map(line).collect()
+            }
+            Trip::Transit {
+                journeys, chosen, ..
+            } => {
+                let planned = &journeys[*chosen];
+                let legs = planned.journey.legs.iter().zip(&planned.paths);
+                legs.map(|(leg, path)| RouteLine {
+                    path: Arc::clone(path),
+                    look: match &leg.ride {
+                        Some(ride) => Look::Ride(ride.line.color.unwrap_or(PLAIN_LINE)),
+                        None => Look::Walk,
+                    },
+                })
+                .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The paths of the chosen route or journey.
+    fn chosen_paths(&self) -> Vec<&[World]> {
+        match &self.trip {
+            Trip::Ready { routes, chosen, .. } => vec![&*routes[*chosen].path],
+            Trip::Transit {
+                journeys, chosen, ..
+            } => journeys[*chosen].paths.iter().map(|path| &**path).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Whether there is nowhere to go, so that no service needs to be asked.
+fn same_places(stops: &[LonLat]) -> bool {
+    stops
+        .windows(2)
+        .all(|pair| pair[0].distance_to(pair[1]) < 1.0)
+}
+
+/// The corners of the area that holds all points.
+fn bounds<'a>(paths: impl IntoIterator<Item = &'a [World]>) -> Option<(World, World)> {
+    let mut points = paths.into_iter().flatten();
+    let first = *points.next()?;
+    Some(points.fold((first, first), |(low, high), point| {
+        (
+            World::new(low.x.min(point.x), low.y.min(point.y)),
+            World::new(high.x.max(point.x), high.y.max(point.y)),
+        )
+    }))
+}
+
+fn explain_transit(error: &Error) -> &'static str {
+    match error {
+        Error::Disabled => "Public transport is turned off in the settings.",
+        Error::Busy => "The public transport service is busy. Try again in a moment.",
+        Error::Network(_) => "The public transport service can't be reached.",
+        Error::NoRoute | Error::TooFar | Error::NoRoad => {
+            "No connection was found for this time. Try another time."
+        }
+        Error::Address(_) | Error::Unexpected(_) | Error::Refused(_) => {
+            "The public transport service sent an answer Rhumb can't read."
+        }
     }
 }
 
@@ -265,8 +424,24 @@ impl App {
             }
             Message::ChooseRoute(route) => self.choose_route(route),
             Message::ChooseStep(step) => self.choose_step(step),
+            Message::Timing(timing) => {
+                directions.timing = timing;
+                return self.calculate_soon();
+            }
+            Message::ShiftTime(minutes) => {
+                directions.timing = directions.timing.shifted(minutes);
+                return self.calculate_soon();
+            }
+            Message::Page { later } => return self.page(later),
+            Message::Journeys(request, result) if request == directions.request => {
+                self.journeys_found(result);
+            }
+            Message::ChooseLeg(leg) => self.choose_leg(leg),
             // Answers that came too late.
-            Message::Found(..) | Message::Calculate(_) | Message::Calculated(..) => {}
+            Message::Found(..)
+            | Message::Calculate(_)
+            | Message::Calculated(..)
+            | Message::Journeys(..) => {}
         }
         Task::none()
     }
@@ -408,8 +583,10 @@ impl App {
 
     /// Uses a point on the map as the next stop.
     pub fn stop_at(&mut self, position: LonLat) -> Task<AppMessage> {
+        // Public transport goes straight from the start to the destination.
+        let can_add = self.settings.directions.travel != Travel::Transit;
         let directions = self.directions.as_mut();
-        let Some(stop) = directions.and_then(Directions::next_stop) else {
+        let Some(stop) = directions.and_then(|directions| directions.next_stop(can_add)) else {
             return Task::none();
         };
         let place = Place::at(position, position.to_degrees_text(), "Coordinates");
@@ -424,6 +601,19 @@ impl App {
         if let Some(directions) = &mut self.directions {
             directions.request += 1;
             directions.trip = Trip::Incomplete;
+            let start = directions.stops.first().and_then(Option::as_ref);
+            let zone = start.map(|place| time_zone_at(place.position));
+            if let Some(zone) = zone.filter(|zone| *zone != directions.zone) {
+                // A time that was chosen keeps its meaning: the same moment, on the new clocks.
+                if let Some(time) = directions.timing.time() {
+                    let moment = directions
+                        .zone
+                        .to_timestamp(time)
+                        .unwrap_or(Timestamp::now());
+                    directions.timing = directions.timing.at(zone.to_datetime(moment));
+                }
+                directions.zone = zone;
+            }
         }
         self.map.set_routes(Vec::new());
         self.update_pins();
@@ -434,7 +624,12 @@ impl App {
         let Some(directions) = &mut self.directions else {
             return Task::none();
         };
-        if directions.positions().is_none() {
+        let Some(positions) = directions.positions() else {
+            return Task::none();
+        };
+        if same_places(&positions) {
+            let problem = "The start and the destination are the same place.";
+            directions.trip = Trip::Failed(problem.to_owned());
             return Task::none();
         }
         directions.trip = Trip::Pending;
@@ -451,6 +646,9 @@ impl App {
         let Some(stops) = directions.positions() else {
             return Task::none();
         };
+        if self.settings.directions.travel == Travel::Transit {
+            return self.ask_journeys(None);
+        }
         let number = directions.request;
         let request = RouteRequest {
             stops,
@@ -496,36 +694,130 @@ impl App {
         let Some(directions) = &mut self.directions else {
             return;
         };
-        if let Trip::Ready {
-            routes,
-            chosen,
-            step,
-        } = &mut directions.trip
-            && index < routes.len()
-        {
+        let (count, chosen, detail) = match &mut directions.trip {
+            Trip::Ready {
+                routes,
+                chosen,
+                step,
+            } => (routes.len(), chosen, step),
+            Trip::Transit {
+                journeys,
+                chosen,
+                leg,
+                ..
+            } => (journeys.len(), chosen, leg),
+            _ => return,
+        };
+        if index < count {
             *chosen = index;
-            *step = None;
+            *detail = None;
             self.map.set_routes(directions.lines());
             self.show_route();
         }
     }
 
-    /// Fits the chosen route into the view.
+    /// Fits the chosen route or journey into the view.
     fn show_route(&mut self) {
-        let trip = self.directions.as_ref().map(|directions| &directions.trip);
-        let Some(Trip::Ready { routes, chosen, .. }) = trip else {
+        let area = self.directions.as_ref().map(|d| bounds(d.chosen_paths()));
+        if let Some(Some((low, high))) = area {
+            self.show_area(low, high, 17.0);
+        }
+    }
+
+    /// Asks for journeys by public transport, or for a page before or after the last ones.
+    fn ask_journeys(&mut self, page: Option<String>) -> Task<AppMessage> {
+        let Some(directions) = &self.directions else {
+            return Task::none();
+        };
+        let stops = directions.positions().unwrap_or_default();
+        let (Some(from), Some(to)) = (stops.first(), stops.last()) else {
+            return Task::none();
+        };
+        let (time, arrive_by) = directions.timing.moment(&directions.zone, Timestamp::now());
+        let request = JourneyRequest {
+            from: *from,
+            to: *to,
+            time,
+            arrive_by,
+            page,
+        };
+        let number = directions.request;
+        let services = Arc::clone(&self.finder.services);
+        Task::perform(
+            async move { services.motis.journeys(&request).await },
+            move |result| {
+                let result = result.map_err(|error| {
+                    tracing::warn!(%error, "could not find a journey");
+                    explain_transit(&error).to_owned()
+                });
+                Message::Journeys(number, result).into()
+            },
+        )
+    }
+
+    fn page(&mut self, later: bool) -> Task<AppMessage> {
+        let Some(Trip::Transit {
+            earlier,
+            later: next,
+            ..
+        }) = self.directions.as_ref().map(|directions| &directions.trip)
+        else {
+            return Task::none();
+        };
+        let Some(page) = (if later { next } else { earlier }).clone() else {
+            return Task::none();
+        };
+        self.route_changed();
+        if let Some(directions) = &mut self.directions {
+            directions.trip = Trip::Pending;
+        }
+        self.ask_journeys(Some(page))
+    }
+
+    fn journeys_found(&mut self, result: Result<Journeys, String>) {
+        let Some(directions) = &mut self.directions else {
             return;
         };
-        let Some((first, rest)) = routes[*chosen].path.split_first() else {
+        directions.trip = match result {
+            Ok(found) => {
+                let journeys = found.journeys.into_iter().map(|journey| PlannedJourney {
+                    paths: journey
+                        .legs
+                        .iter()
+                        .map(|leg| project_path(&leg.path).into())
+                        .collect(),
+                    journey,
+                });
+                Trip::Transit {
+                    journeys: journeys.collect(),
+                    chosen: 0,
+                    leg: None,
+                    earlier: found.earlier,
+                    later: found.later,
+                }
+            }
+            Err(problem) => Trip::Failed(problem),
+        };
+        self.map.set_routes(directions.lines());
+        self.show_route();
+    }
+
+    fn choose_leg(&mut self, index: usize) {
+        let directions = self.directions.as_mut();
+        let Some(Trip::Transit {
+            journeys,
+            chosen,
+            leg,
+            ..
+        }) = directions.map(|directions| &mut directions.trip)
+        else {
             return;
         };
-        let (low, high) = rest.iter().fold((*first, *first), |(low, high), point| {
-            (
-                World::new(low.x.min(point.x), low.y.min(point.y)),
-                World::new(high.x.max(point.x), high.y.max(point.y)),
-            )
-        });
-        self.show_area(low, high, 17.0);
+        let path = journeys[*chosen].paths.get(index).map(Arc::clone);
+        if let Some((low, high)) = path.as_deref().and_then(|path| bounds([path])) {
+            *leg = Some(index);
+            self.show_area(low, high, 17.0);
+        }
     }
 
     fn choose_step(&mut self, index: usize) {
@@ -564,14 +856,43 @@ mod tests {
     #[test]
     fn places_from_the_map_fill_the_gaps_first() {
         let mut directions = Directions::to(Some(place("End")));
-        assert_eq!(directions.next_stop(), Some(0));
+        assert_eq!(directions.next_stop(true), Some(0));
         assert!(directions.positions().is_none());
         directions.stops[0] = Some(place("Start"));
         assert_eq!(directions.positions().unwrap().len(), 2);
 
-        assert_eq!(directions.next_stop(), Some(1));
+        assert_eq!(directions.next_stop(false), None);
+        assert_eq!(directions.next_stop(true), Some(1));
         assert_eq!(directions.stops.len(), 3);
         assert_eq!(directions.stops[2].as_ref().unwrap().name, "End");
+    }
+
+    #[test]
+    fn times_are_chosen_in_quarter_hours() {
+        let zone = TimeZone::get("Europe/Berlin").unwrap();
+        let now: Timestamp = "2026-12-20T17:02:10Z".parse().unwrap();
+        let soon = Timing::soon(&zone, now);
+        assert_eq!(soon.to_string(), "2026-12-20T18:15:00");
+        let leave = Timing::Leave(soon).shifted(-30);
+        assert_eq!(leave, Timing::Leave("2026-12-20T17:45".parse().unwrap()));
+        // The time is meant in Berlin, which is an hour ahead of UTC in winter.
+        let (moment, arrive_by) = leave.moment(&zone, now);
+        assert_eq!(
+            (moment.to_string().as_str(), arrive_by),
+            ("2026-12-20T16:45:00Z", false)
+        );
+        let (_, arrive_by) = Timing::Arrive(soon).moment(&zone, now);
+        assert!(arrive_by);
+        assert_eq!(Timing::Now.moment(&zone, now), (now, false));
+    }
+
+    #[test]
+    fn a_way_needs_somewhere_to_go() {
+        let here = LonLat::new(13.3777, 52.5163);
+        let there = LonLat::new(13.3694, 52.5251);
+        assert!(same_places(&[here, here]));
+        assert!(!same_places(&[here, there]));
+        assert!(!same_places(&[here, there, here]));
     }
 
     #[test]
