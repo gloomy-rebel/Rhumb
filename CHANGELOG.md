@@ -32,6 +32,11 @@ All notable changes are listed here. The format follows
 - The panel shows the progress of a download, and *Stop*, as soon as it begins.
 - The panels come back if the directions are closed while a picture of a route is taken.
 
+### Security
+
+- On Linux, another program could cut Rhumb off from D-Bus, and so from your location and the
+  light or dark setting, with an unusual message (RUSTSEC-2026-0724).
+
 ## [0.9.0] - Unreleased
 
 ### Added
